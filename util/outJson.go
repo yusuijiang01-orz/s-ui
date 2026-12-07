@@ -37,7 +37,7 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 
 	outJson["type"] = i.Type
 	outJson["tag"] = i.Tag
-	outJson["server"] = hostname
+	outJson["server"] = NormalizeHost(hostname)
 	outJson["server_port"] = (*inbound)["listen_port"]
 
 	switch i.Type {
@@ -48,6 +48,8 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 		shadowsocksOut(&outJson, *inbound)
 	case "shadowtls":
 		shadowTlsOut(&outJson, *inbound)
+	case "snell":
+		snellOut(&outJson, *inbound)
 	case "hysteria":
 		hysteriaOut(&outJson, *inbound)
 	case "hysteria2":
@@ -101,33 +103,74 @@ func addTls(out *map[string]interface{}, tls *model.Tls) {
 	if maxVersion, ok := tlsServer["max_version"]; ok {
 		tlsConfig["max_version"] = maxVersion
 	}
-	if certificate, ok := tlsServer["certificate"]; ok {
-		tlsConfig["certificate"] = certificate
+	if _, pinned := tlsConfig["certificate_public_key_sha256"]; !pinned {
+		if certificate, ok := tlsServer["certificate"]; ok {
+			tlsConfig["certificate"] = certificate
+		}
 	}
 	if cipherSuites, ok := tlsServer["cipher_suites"]; ok {
 		tlsConfig["cipher_suites"] = cipherSuites
 	}
-	if reality, ok := tlsServer["reality"].(map[string]interface{}); ok && reality["enabled"].(bool) {
-		realityConfig := tlsConfig["reality"].(map[string]interface{})
+	// Both sides of the handshake are given the same limit, as with the
+	// versions and cipher suites above.
+	if handshakeTimeout, ok := tlsServer["handshake_timeout"]; ok {
+		tlsConfig["handshake_timeout"] = handshakeTimeout
+	}
+	// Comma-ok on enabled and on the target map. Both were bare assertions, so
+	// a TLS record written before reality existed -- or one whose enabled flag
+	// came back as a string -- panicked while building a client config.
+	if reality, ok := tlsServer["reality"].(map[string]interface{}); ok && boolOr(reality["enabled"]) {
+		realityConfig, ok := tlsConfig["reality"].(map[string]interface{})
+		if !ok {
+			realityConfig = map[string]interface{}{}
+		}
 		realityConfig["enabled"] = true
 		if shortIDs, ok := reality["short_id"].([]interface{}); ok && len(shortIDs) > 0 {
 			realityConfig["short_id"] = shortIDs[common.RandomInt(len(shortIDs))]
 		}
 		tlsConfig["reality"] = realityConfig
 	}
-	if ech, ok := tlsServer["ech"].(map[string]interface{}); ok && ech["enabled"].(bool) {
-		echConfig := tlsConfig["ech"].(map[string]interface{})
+	if ech, ok := tlsServer["ech"].(map[string]interface{}); ok && boolOr(ech["enabled"]) {
+		echConfig, ok := tlsConfig["ech"].(map[string]interface{})
+		if !ok {
+			echConfig = map[string]interface{}{}
+		}
 		echConfig["enabled"] = true
-		echConfig["pq_signature_schemes_enabled"] = ech["pq_signature_schemes_enabled"]
-		echConfig["dynamic_record_sizing_disabled"] = ech["dynamic_record_sizing_disabled"]
 		tlsConfig["ech"] = echConfig
 	}
 
 	(*out)["tls"] = tlsConfig
 }
 
+// naiveUnsupportedTls lists the TLS fields sing-box's naive outbound refuses
+// to start with (protocol/naive/outbound.go): it negotiates through cronet,
+// which picks ALPN, versions and ciphers itself. Copying any of them from the
+// server profile made the whole client profile fail to load.
+var naiveUnsupportedTls = []string{
+	"disable_sni", "insecure", "alpn", "min_version", "max_version",
+	"cipher_suites", "curve_preferences",
+	"client_certificate", "client_certificate_path", "client_key", "client_key_path",
+	"fragment", "fragment_fallback_delay", "record_fragment",
+	"kernel_tx", "kernel_rx", "utls", "reality",
+}
+
+// StripNaiveTls removes the TLS fields a naive outbound does not accept.
+func StripNaiveTls(out map[string]interface{}) {
+	tls, ok := out["tls"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	for _, key := range naiveUnsupportedTls {
+		delete(tls, key)
+	}
+}
+
 func naiveOut(out *map[string]interface{}, inbound map[string]interface{}) {
-	if quic_congestion_control, ok := inbound["quic_congestion_control"].(string); ok {
+	delete(*out, "quic")
+	delete(*out, "quic_congestion_control")
+	StripNaiveTls(*out)
+
+	if quic_congestion_control, ok := inbound["quic_congestion_control"].(string); ok && quic_congestion_control != "" {
 		(*out)["quic"] = true
 		switch quic_congestion_control {
 		case "bbr_standard":
@@ -156,6 +199,29 @@ func shadowTlsOut(out *map[string]interface{}, inbound map[string]interface{}) {
 		}
 	}
 	(*out)["tls"] = map[string]interface{}{"enabled": true}
+}
+
+func snellOut(out *map[string]interface{}, inbound map[string]interface{}) {
+	delete(*out, "obfs_mode")
+	delete(*out, "obfs_host")
+	delete(*out, "mode")
+
+	version, _ := inbound["version"].(float64)
+	if int(version) == 6 {
+		(*out)["version"] = 6
+		if mode, ok := inbound["mode"].(string); ok && mode != "" {
+			(*out)["mode"] = mode
+		}
+	} else {
+		(*out)["version"] = 4
+		if obfsMode, ok := inbound["obfs_mode"].(string); ok && obfsMode != "" {
+			(*out)["obfs_mode"] = obfsMode
+		}
+	}
+
+	if psk, ok := inbound["psk"].(string); ok {
+		(*out)["psk"] = psk
+	}
 }
 
 func hysteriaOut(out *map[string]interface{}, inbound map[string]interface{}) {
@@ -196,6 +262,34 @@ func hysteria2Out(out *map[string]interface{}, inbound map[string]interface{}) {
 	if obfs, ok := inbound["obfs"]; ok {
 		(*out)["obfs"] = obfs
 	}
+	hysteria2RealmOut(out, inbound)
+}
+
+// hysteria2RealmOut points the client at the realm the inbound registers on.
+// A client reaching the server through a realm must not also name the server
+// address, so those fields go. The token is kept when one was set on the
+// out_json, since the realm can hand clients a token of their own.
+func hysteria2RealmOut(out *map[string]interface{}, inbound map[string]interface{}) {
+	oldRealm, _ := (*out)["realm"].(map[string]interface{})
+	delete(*out, "realm")
+	inRealm, ok := inbound["realm"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	realm := map[string]interface{}{}
+	for _, key := range []string{"server_url", "token", "realm_id", "stun_servers", "ip_version"} {
+		if value, ok := inRealm[key]; ok {
+			realm[key] = value
+		}
+	}
+	if token, _ := oldRealm["token"].(string); token != "" {
+		realm["token"] = token
+	}
+	(*out)["realm"] = realm
+	delete(*out, "server")
+	delete(*out, "server_port")
+	delete(*out, "server_ports")
+	delete(*out, "hop_interval")
 }
 
 func tuicOut(out *map[string]interface{}, inbound map[string]interface{}) {

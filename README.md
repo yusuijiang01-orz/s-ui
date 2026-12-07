@@ -44,9 +44,18 @@
 
 [Other UI Screenshots](https://github.com/alireza0/s-ui-frontend/blob/main/screenshots.md)
 
-## API Documentation
+## Documentation
 
-[API-Documentation Wiki](https://github.com/alireza0/s-ui/wiki/API-Documentation)
+Full documentation lives in the [Wiki](https://github.com/alireza0/s-ui/wiki):
+
+| Page | Contents |
+|------|----------|
+| [Subscription Service](https://github.com/alireza0/s-ui/wiki/Subscription-Service) | Subscription URLs, the three formats, response headers |
+| [Subscription JSON Template](https://github.com/alireza0/s-ui/wiki/Subscription-JSON-Template) | Structure and supported keys of the sing-box subscription template |
+| [Subscription Clash Template](https://github.com/alireza0/s-ui/wiki/Subscription-Clash-Template) | The Clash.Meta template, proxy groups and filters |
+| [API Documentation](https://github.com/alireza0/s-ui/wiki/API-Documentation) | The token-authenticated REST API (`/apiv2`) |
+| [Configuration Objects](https://github.com/alireza0/s-ui/wiki/Configuration-Objects) | Shape of the objects read and written through the API |
+| [Settings Reference](https://github.com/alireza0/s-ui/wiki/Settings-Reference) | Every panel setting and its default |
 
 ## Default Installation Information
 - Panel Port: 2095
@@ -55,32 +64,29 @@
 - Subscription Path: /sub/
 - User/Password: admin
 
-## Install & Upgrade to Latest Version
+## Install & Upgrade
 
-### Linux/macOS
+### Debian / Ubuntu amd64 (native systemd)
+
+Run as root to install or upgrade the traffic-guard build. The script downloads the release from this repository, verifies its SHA-256 checksum, backs up `/usr/local/s-ui`, migrates the database, and restores the backup if migration or service startup fails:
+
 ```sh
-bash <(curl -Ls https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/master/install.sh)
+curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash
 ```
 
+After installation, enable traffic protection in **Settings**. Defaults are 500 GB per cycle, 10 Mbps in each direction after 400 GB, and proxy stop after 490 GB. Traffic protection is off until enabled.
+
 ### Windows
-1. Download the latest Windows release from [GitHub Releases](https://github.com/alireza0/s-ui/releases/latest)
+1. Download the latest Windows release from [this repository's Releases](https://github.com/yusuijiang01-orz/s-ui/releases)
 2. Extract the ZIP file
 3. Run `install-windows.bat` as Administrator
 4. Follow the installation wizard
 
-## Install legacy Version
-
-**Step 1:** To install your desired legacy version, add the version to the end of the installation command. e.g., ver `1.0.0`:
-
-```sh
-VERSION=1.0.0 && bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/$VERSION/install.sh) $VERSION
-```
-
 ## Manual installation
 
 ### Linux/macOS
-1. Get the latest version of S-UI based on your OS/Architecture from GitHub: [https://github.com/alireza0/s-ui/releases/latest](https://github.com/alireza0/s-ui/releases/latest)
-2. **OPTIONAL** Get the latest version of `s-ui.sh` [https://raw.githubusercontent.com/alireza0/s-ui/master/s-ui.sh](https://raw.githubusercontent.com/alireza0/s-ui/master/s-ui.sh)
+1. Get a package for your OS/architecture from [this repository's Releases](https://github.com/yusuijiang01-orz/s-ui/releases).
+2. **OPTIONAL** Get the latest version of `s-ui.sh` [https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/s-ui.sh](https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/s-ui.sh)
 3. **OPTIONAL** Copy `s-ui.sh` to /usr/bin/ and run `chmod +x /usr/bin/s-ui`.
 4. Extract s-ui tar.gz file to a directory of your choice and navigate to the directory where you extracted the tar.gz file.
 5. Copy *.service files to /etc/systemd/system/ and run `systemctl daemon-reload`.
@@ -88,7 +94,7 @@ VERSION=1.0.0 && bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui
 7. Start sing-box service using `systemctl enable sing-box --now`
 
 ### Windows
-1. Get the latest Windows version from GitHub: [https://github.com/alireza0/s-ui/releases/latest](https://github.com/alireza0/s-ui/releases/latest)
+1. Get the latest Windows version from [this repository's Releases](https://github.com/yusuijiang01-orz/s-ui/releases)
 2. Download the appropriate Windows package (e.g., `s-ui-windows-amd64.zip`)
 3. Extract the ZIP file to a directory of your choice
 4. Run `install-windows.bat` as Administrator
@@ -97,6 +103,7 @@ VERSION=1.0.0 && bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui
 
 ## Uninstall S-UI
 
+### systemd
 ```sh
 sudo -i
 
@@ -104,6 +111,16 @@ systemctl disable s-ui  --now
 
 rm -f /etc/systemd/system/sing-box.service
 systemctl daemon-reload
+
+rm -fr /usr/local/s-ui
+rm /usr/bin/s-ui
+```
+
+### Alpine (OpenRC)
+```sh
+rc-service s-ui stop
+rc-update del s-ui default
+rm -f /etc/init.d/s-ui
 
 rm -fr /usr/local/s-ui
 rm /usr/bin/s-ui
@@ -255,5 +272,23 @@ certbot certonly --standalone --register-unsafely-without-email --non-interactiv
 
 </details>
 
-## Stargazers over Time
-[![Stargazers over time](https://starchart.cc/alireza0/s-ui.svg)](https://starchart.cc/alireza0/s-ui)
+## Third-party Projects
+
+Community-made projects built around S-UI. These are not affiliated with or maintained by S-UI — use them at your own discretion:
+
+- [itning/reset-s-ui-traffic](https://github.com/itning/reset-s-ui-traffic) — periodic traffic reset for all users
+- [zqh2333/s-ui-traffic-reset](https://github.com/zqh2333/s-ui-traffic-reset) — traffic reset tool
+- [Sownix21/SUI-Bot](https://github.com/Sownix21/SUI-Bot) - telegram bot
+- [Android App](https://github.com/Sownix21/SUI-Node) - multi panel controller
+
+> Building something on top of S-UI (a Telegram bot, monitoring, automation, ...)? Open an issue/PR to get it listed here.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=alireza0%2Fs-ui&type=date&releases=&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=alireza0/s-ui&type=date&theme=dark&legend=bottom-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=alireza0/s-ui&type=date&legend=bottom-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=alireza0/s-ui&type=date&legend=bottom-right" />
+ </picture>
+</a>

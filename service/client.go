@@ -39,12 +39,34 @@ func (s *ClientService) GetAll() (*[]model.Client, error) {
 	db := database.GetDB()
 	var clients []model.Client
 	err := db.Model(model.Client{}).
-		Select("`id`, `enable`, `name`, `desc`, `group`, `inbounds`, `up`, `down`, `volume`, `expiry`").
+		Select("`id`, `enable`, `name`, `desc`, `group`, `remark`, `inbounds`, `up`, `down`, `volume`, `expiry`, `created_at`, `online_at`").
 		Scan(&clients).Error
 	if err != nil {
 		return nil, err
 	}
 	return &clients, nil
+}
+
+// validateClientName rejects empty names and globally duplicate names,
+// then stores the trimmed name back on the client.
+func (s *ClientService) validateClientName(tx *gorm.DB, client *model.Client) error {
+	name := strings.TrimSpace(client.Name)
+	if name == "" {
+		return common.NewError("client name must not be empty")
+	}
+	query := tx.Model(model.Client{}).Where("name = ?", name)
+	if client.Id != 0 {
+		query = query.Where("id != ?", client.Id)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return common.NewErrorf("client name %q is already in use", name)
+	}
+	client.Name = name
+	return nil
 }
 
 func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, hostname string) ([]uint, error) {
@@ -58,6 +80,12 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
+		if err = s.validateClientName(tx, &client); err != nil {
+			return nil, err
+		}
+		if err = setConfigIdentity(&client); err != nil {
+			return nil, err
+		}
 		err = s.updateLinksWithFixedInbounds(tx, []*model.Client{&client}, hostname)
 		if err != nil {
 			return nil, err
@@ -68,7 +96,10 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			if err != nil {
 				return nil, err
 			}
+			// Preserve managed timestamps (immutable createdAt, stats-managed onlineAt)
+			s.preserveServerOwnedFields(tx, &client)
 		} else {
+			client.CreatedAt = time.Now().Unix()
 			err = json.Unmarshal(client.Inbounds, &inboundIds)
 			if err != nil {
 				return nil, err
@@ -84,9 +115,27 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(clients[0].Inbounds, &inboundIds)
-		if err != nil {
-			return nil, err
+		now := time.Now().Unix()
+		// Every client is validated before any of them is written, so the
+		// batch has to be checked against itself as well as against the table.
+		seen := make(map[string]bool, len(clients))
+		for _, client := range clients {
+			if err = s.validateClientName(tx, client); err != nil {
+				return nil, err
+			}
+			if seen[client.Name] {
+				return nil, common.NewErrorf("duplicate client name %q in request", client.Name)
+			}
+			seen[client.Name] = true
+			if err = setConfigIdentity(client); err != nil {
+				return nil, err
+			}
+			client.CreatedAt = now
+			var ids []uint
+			if err = json.Unmarshal(client.Inbounds, &ids); err != nil {
+				return nil, err
+			}
+			inboundIds = common.UnionUintArray(inboundIds, ids)
 		}
 		err = s.updateLinksWithFixedInbounds(tx, clients, hostname)
 		if err != nil {
@@ -102,11 +151,23 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
+		seen := make(map[string]bool, len(clients))
 		for _, client := range clients {
+			if err = s.validateClientName(tx, client); err != nil {
+				return nil, err
+			}
+			if seen[client.Name] {
+				return nil, common.NewErrorf("duplicate client name %q in request", client.Name)
+			}
+			seen[client.Name] = true
 			changedInboundIds, err := s.findInboundsChanges(tx, client, true)
 			if err != nil {
 				return nil, err
 			}
+			if err = setConfigIdentity(client); err != nil {
+				return nil, err
+			}
+			s.preserveServerOwnedFields(tx, client)
 			if len(changedInboundIds) > 0 {
 				inboundIds = common.UnionUintArray(inboundIds, changedInboundIds)
 			}
@@ -170,33 +231,86 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 	return inboundIds, nil
 }
 
-func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*model.Client, hostname string) error {
-	var err error
-	var inbounds []model.Inbound
-	var inboundIds []uint
+// preserveServerOwnedFields restores the columns the panel maintains itself.
+// The traffic counters matter as much as the timestamps: the stats job writes
+// up/down every ten seconds, so a stale form would roll them back.
+func (s *ClientService) preserveServerOwnedFields(tx *gorm.DB, client *model.Client) {
+	var existing model.Client
+	if err := tx.Model(model.Client{}).
+		Select("created_at", "online_at", "up", "down", "total_up", "total_down").
+		Where("id = ?", client.Id).First(&existing).Error; err != nil {
+		return
+	}
+	client.CreatedAt = existing.CreatedAt
+	client.OnlineAt = existing.OnlineAt
 
-	err = json.Unmarshal(clients[0].Inbounds, &inboundIds)
+	if client.Up == 0 && client.Down == 0 {
+		client.TotalUp = existing.TotalUp + existing.Up
+		client.TotalDown = existing.TotalDown + existing.Down
+		return
+	}
+
+	client.Up = existing.Up
+	client.Down = existing.Down
+	client.TotalUp = existing.TotalUp
+	client.TotalDown = existing.TotalDown
+}
+
+func linkRemark(prefix bool, remark string) string {
+	if !prefix {
+		return ""
+	}
+	return remark
+}
+
+func clientNameJSON(name string) json.RawMessage {
+	encoded, err := json.Marshal(name)
 	if err != nil {
-		return err
+		// json.Marshal of a string cannot fail, but never emit broken JSON.
+		return json.RawMessage(`""`)
+	}
+	return json.RawMessage(encoded)
+}
+
+func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*model.Client, hostname string) error {
+	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
+	clientInboundIds := make([][]uint, len(clients))
+	var allIds []uint
+	for i, client := range clients {
+		var ids []uint
+		if err := json.Unmarshal(client.Inbounds, &ids); err != nil {
+			return err
+		}
+		clientInboundIds[i] = ids
+		allIds = common.UnionUintArray(allIds, ids)
 	}
 
 	// Zero inbounds means removing local links only
-	if len(inboundIds) > 0 {
-		err = tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? and type in ?", inboundIds, util.InboundTypeWithLink).Find(&inbounds).Error
+	var inbounds []model.Inbound
+	if len(allIds) > 0 {
+		err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? and type in ?", allIds, util.InboundTypeWithLink).Find(&inbounds).Error
 		if err != nil {
 			return err
 		}
 	}
+	inboundById := make(map[uint]*model.Inbound, len(inbounds))
+	for i := range inbounds {
+		inboundById[inbounds[i].Id] = &inbounds[i]
+	}
+
 	for index, client := range clients {
 		var clientLinks []map[string]string
-		err = json.Unmarshal(client.Links, &clientLinks)
-		if err != nil {
+		if err := json.Unmarshal(client.Links, &clientLinks); err != nil {
 			return err
 		}
 
 		newClientLinks := []map[string]string{}
-		for _, inbound := range inbounds {
-			newLinks := util.LinkGenerator(client.Config, &inbound, hostname)
+		for _, id := range clientInboundIds[index] {
+			inbound, ok := inboundById[id]
+			if !ok {
+				continue
+			}
+			newLinks := util.LinkGenerator(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark))
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -213,15 +327,17 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 			}
 		}
 
-		clients[index].Links, err = json.MarshalIndent(newClientLinks, "", "  ")
+		links, err := json.MarshalIndent(newClientLinks, "", "  ")
 		if err != nil {
 			return err
 		}
+		clients[index].Links = links
 	}
 	return nil
 }
 
 func (s *ClientService) UpdateClientsOnInboundAdd(tx *gorm.DB, initIds string, inboundId uint, hostname string) error {
+	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
 	clientIds := strings.Split(initIds, ",")
 	var clients []model.Client
 	err := tx.Model(model.Client{}).Where("id in ?", clientIds).Find(&clients).Error
@@ -245,7 +361,7 @@ func (s *ClientService) UpdateClientsOnInboundAdd(tx *gorm.DB, initIds string, i
 		// Add links
 		var clientLinks, newClientLinks []map[string]string
 		json.Unmarshal(client.Links, &clientLinks)
-		newLinks := util.LinkGenerator(client.Config, &inbound, hostname)
+		newLinks := util.LinkGenerator(client.Config, &inbound, hostname, linkRemark(remarkPrefix, client.Remark))
 		for _, newLink := range newLinks {
 			newClientLinks = append(newClientLinks, map[string]string{
 				"remark": inbound.Tag,
@@ -273,7 +389,7 @@ func (s *ClientService) UpdateClientsOnInboundAdd(tx *gorm.DB, initIds string, i
 
 func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag string) error {
 	var clientIds []uint
-	err := tx.Raw("SELECT clients.id FROM clients, json_each(clients.inbounds) AS je WHERE je.value = ?", id).Scan(&clientIds).Error
+	err := tx.Raw("SELECT clients.id FROM clients, json_each(CAST(clients.inbounds AS TEXT)) AS je WHERE je.value = ?", id).Scan(&clientIds).Error
 	if err != nil {
 		return err
 	}
@@ -319,10 +435,11 @@ func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag s
 }
 
 func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]model.Inbound, hostname string, oldTag string) error {
+	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
 	var err error
 	for _, inbound := range *inbounds {
 		var clientIds []uint
-		err = tx.Raw("SELECT clients.id FROM clients, json_each(clients.inbounds) AS je WHERE je.value = ?", inbound.Id).Scan(&clientIds).Error
+		err = tx.Raw("SELECT clients.id FROM clients, json_each(CAST(clients.inbounds AS TEXT)) AS je WHERE je.value = ?", inbound.Id).Scan(&clientIds).Error
 		if err != nil {
 			return err
 		}
@@ -337,7 +454,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 		for _, client := range clients {
 			var clientLinks, newClientLinks []map[string]string
 			json.Unmarshal(client.Links, &clientLinks)
-			newLinks := util.LinkGenerator(client.Config, &inbound, hostname)
+			newLinks := util.LinkGenerator(client.Config, &inbound, hostname, linkRemark(remarkPrefix, client.Remark))
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -410,7 +527,7 @@ func (s *ClientService) DepleteClients() ([]uint, error) {
 			Actor:    "DepleteJob",
 			Key:      "clients",
 			Action:   "disable",
-			Obj:      json.RawMessage("\"" + client.Name + "\""),
+			Obj:      clientNameJSON(client.Name),
 		})
 	}
 
@@ -449,7 +566,7 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64) ([]uint, error) {
 			Actor:    "ResetJob",
 			Key:      "clients",
 			Action:   "reset",
-			Obj:      json.RawMessage("\"" + client.Name + "\""),
+			Obj:      clientNameJSON(client.Name),
 		})
 	}
 	allClients = append(allClients, resetClients...)
@@ -468,14 +585,15 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64) ([]uint, error) {
 			Actor:    "ResetJob",
 			Key:      "clients",
 			Action:   "reset",
-			Obj:      json.RawMessage("\"" + client.Name + "\""),
+			Obj:      clientNameJSON(client.Name),
 		})
 	}
 	allClients = append(allClients, resetClients...)
 
-	// Set periodic reset
+	// reset_days > 0 is a backstop: at zero, NextReset becomes dt + 0 == dt, so
+	// the row matches every minute and the volume quota is never reached.
 	err = tx.Model(model.Client{}).
-		Where("delay_start = false AND auto_reset = true AND next_reset < ?", dt).Find(&resetClients).Error
+		Where("delay_start = false AND auto_reset = true AND reset_days > 0 AND next_reset < ?", dt).Find(&resetClients).Error
 	if err != nil {
 		return nil, err
 	}
@@ -485,6 +603,13 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64) ([]uint, error) {
 		client.TotalDown += client.Down
 		client.Up = 0
 		client.Down = 0
+		changes = append(changes, model.Changes{
+			DateTime: dt,
+			Actor:    "ResetJob",
+			Key:      "clients",
+			Action:   "reset",
+			Obj:      clientNameJSON(client.Name),
+		})
 		if !client.Enable {
 			client.Enable = true
 			var clientInboundIds []uint
@@ -511,6 +636,82 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64) ([]uint, error) {
 		LastUpdate = dt
 	}
 	return inboundIds, nil
+}
+
+// ResetAllClientsTraffic zeroes up/down for every client (accumulating into the
+// total counters) and re-enables all of them, in a single bulk update. Used by
+// the global periodic traffic reset. Returns the inbounds of the clients it
+// re-enabled, whose users the caller updates in the running core.
+func (s *ClientService) ResetAllClientsTraffic() ([]uint, error) {
+	db := database.GetDB()
+	dt := time.Now().Unix()
+	var inboundIds []uint
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var disabled []model.Client
+		if err := tx.Model(model.Client{}).Select("inbounds").Where("enable = false").Find(&disabled).Error; err != nil {
+			return err
+		}
+		for _, client := range disabled {
+			var userInbounds []uint
+			json.Unmarshal(client.Inbounds, &userInbounds)
+			inboundIds = common.UnionUintArray(inboundIds, userInbounds)
+		}
+
+		result := tx.Model(model.Client{}).
+			Where("(up + down) > 0 OR enable = false").
+			UpdateColumns(map[string]interface{}{
+				"total_up":   gorm.Expr("total_up + up"),
+				"total_down": gorm.Expr("total_down + down"),
+				"up":         0,
+				"down":       0,
+				"enable":     true,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+
+		if result.RowsAffected > 0 {
+			if err := tx.Create(&model.Changes{
+				DateTime: dt,
+				Actor:    "ResetTrafficJob",
+				Key:      "clients",
+				Action:   "reset",
+				Obj:      json.RawMessage("\"all\""),
+			}).Error; err != nil {
+				return err
+			}
+			LastUpdate = dt
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return inboundIds, nil
+}
+
+func setConfigIdentity(client *model.Client) error {
+	if client.Name == "" || len(client.Config) < 2 {
+		return nil
+	}
+	var configs map[string]map[string]interface{}
+	if err := json.Unmarshal(client.Config, &configs); err != nil {
+		return err
+	}
+	for _, cfg := range configs {
+		if _, ok := cfg["name"]; ok {
+			cfg["name"] = client.Name
+		} else if _, ok := cfg["username"]; ok {
+			cfg["username"] = client.Name
+		}
+	}
+	newConfig, err := json.Marshal(configs)
+	if err != nil {
+		return err
+	}
+	client.Config = newConfig
+	return nil
 }
 
 func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, fillOmitted bool) ([]uint, error) {

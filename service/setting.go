@@ -14,7 +14,15 @@ import (
 	"github.com/alireza0/s-ui/logger"
 	"github.com/alireza0/s-ui/util/common"
 
+	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
+)
+
+// CronParser accepts standard 5-field cron, optional leading seconds (6-field)
+// and descriptors (@daily, @weekly, @every 10s, ...). Used both for the cron
+// engine and for parsing the user-provided globalReset spec.
+var CronParser = cron.NewParser(
+	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
 )
 
 var defaultConfig = `{
@@ -41,32 +49,68 @@ var defaultConfig = `{
   "experimental": {}
 }`
 
+// protectedSettings never travel over the settings endpoint, in either
+// direction. They were already stripped from GetAllSetting, but Save accepted
+// whatever keys it was posted: a client could set its own session `secret`,
+// logging every other session out, or replace the whole sing-box base `config`
+// through a form that is not supposed to touch it.
+//
+// maintenance is here for a different reason -- it has an action of its own
+// that stops or starts the core alongside writing the flag, and letting it
+// through here would leave the two disagreeing.
+var protectedSettings = map[string]bool{
+	"secret":            true,
+	"config":            true,
+	"version":           true,
+	"globalResetLast":   true,
+	"maintenance":       true,
+	"trafficGuardState": true,
+}
+
 var defaultValueMap = map[string]string{
-	"webListen":     "",
-	"webDomain":     "",
-	"webPort":       "2095",
-	"secret":        common.Random(32),
-	"webCertFile":   "",
-	"webKeyFile":    "",
-	"webPath":       "/app/",
-	"webURI":        "",
-	"sessionMaxAge": "0",
-	"trafficAge":    "30",
-	"timeLocation":  "Asia/Tehran",
-	"subListen":     "",
-	"subPort":       "2096",
-	"subPath":       "/sub/",
-	"subDomain":     "",
-	"subCertFile":   "",
-	"subKeyFile":    "",
-	"subUpdates":    "12",
-	"subEncode":     "true",
-	"subShowInfo":   "false",
-	"subURI":        "",
-	"subJsonExt":    "",
-	"subClashExt":   "",
-	"config":        defaultConfig,
-	"version":       config.GetVersion(),
+	"webListen":             "",
+	"webDomain":             "",
+	"webPort":               "2095",
+	"secret":                common.Random(32),
+	"webCertFile":           "",
+	"webKeyFile":            "",
+	"webPath":               "/app/",
+	"webURI":                "",
+	"sessionMaxAge":         "0",
+	"trafficAge":            "30",
+	"statsBucketSeconds":    "60",
+	"timeLocation":          "Asia/Tehran",
+	"subListen":             "",
+	"subPort":               "2096",
+	"subPath":               "/sub/",
+	"subDomain":             "",
+	"subCertFile":           "",
+	"subKeyFile":            "",
+	"subUpdates":            "12",
+	"subEncode":             "true",
+	"subShowInfo":           "false",
+	"subRemarkPrefix":       "true",
+	"subURI":                "",
+	"subJsonExt":            "",
+	"subClashExt":           "",
+	"subCustomHeaders":      "",
+	"subClashNoDefGrp":      "false",
+	"subClashSprtAll":       "false",
+	"subClashUdp":           "false",
+	"maintenance":           "false",
+	"globalReset":           "",
+	"globalResetLast":       "0",
+	"trafficGuardEnabled":   "false",
+	"trafficGuardInterface": "auto",
+	"trafficQuotaGB":        "500",
+	"trafficThrottleGB":     "400",
+	"trafficRateMbps":       "10",
+	"trafficStopGB":         "490",
+	"trafficResetMode":      "monthly",
+	"trafficResetCron":      "0 0 1 * *",
+	"trafficGuardState":     "{}",
+	"config":                defaultConfig,
+	"version":               config.GetVersion(),
 }
 
 type SettingService struct {
@@ -95,17 +139,28 @@ func (s *SettingService) GetAllSetting() (*map[string]string, error) {
 		}
 	}
 
-	// Due to security principles
-	delete(allSetting, "secret")
-	delete(allSetting, "config")
-	delete(allSetting, "version")
+	// Bookkeeping rows share this table with the operator's settings: the
+	// migrated* flags the one-off data migrations write, and whatever a later
+	// migration adds. They used to be handed to the settings form, which posts
+	// back every key it was given, and Save rejects a key that is not a
+	// setting -- so a single migration flag made every settings save fail with
+	// "unknown setting". Only keys the operator can actually set leave here.
+	for key := range allSetting {
+		if _, known := defaultValueMap[key]; !known {
+			delete(allSetting, key)
+		}
+	}
+
+	for key := range protectedSettings {
+		delete(allSetting, key)
+	}
 
 	return &allSetting, nil
 }
 
 func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
-	return db.Where("1 = 1").Delete(model.Setting{}).Error
+	return db.Where("key <> ?", "version").Delete(model.Setting{}).Error
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {
@@ -242,6 +297,22 @@ func (s *SettingService) GetTrafficAge() (int, error) {
 	return s.getInt("trafficAge")
 }
 
+// GetStatsBucketSeconds returns the bucket size (in seconds) that traffic
+// samples are rounded down to before being stored. Larger buckets mean fewer
+// rows at the cost of chart resolution. Falls back to the default on a missing
+// or non-positive value.
+func (s *SettingService) GetStatsBucketSeconds() (int64, error) {
+	v, err := s.getInt("statsBucketSeconds")
+	if err != nil {
+		return 0, err
+	}
+	if v < 1 {
+		def, _ := strconv.Atoi(defaultValueMap["statsBucketSeconds"])
+		return int64(def), nil
+	}
+	return int64(v), nil
+}
+
 func (s *SettingService) GetTimeLocation() (*time.Location, error) {
 	l, err := s.getString("timeLocation")
 	if err != nil {
@@ -315,12 +386,42 @@ func (s *SettingService) GetSubEncode() (bool, error) {
 	return s.getBool("subEncode")
 }
 
+func (s *SettingService) SubRemarkPrefix(db *gorm.DB) bool {
+	setting := &model.Setting{}
+	value := defaultValueMap["subRemarkPrefix"]
+	if err := db.Model(model.Setting{}).Where("key = ?", "subRemarkPrefix").First(setting).Error; err == nil {
+		value = setting.Value
+	}
+	enabled, err := strconv.ParseBool(value)
+	return err != nil || enabled
+}
+
 func (s *SettingService) GetSubShowInfo() (bool, error) {
 	return s.getBool("subShowInfo")
 }
 
 func (s *SettingService) GetSubURI() (string, error) {
 	return s.getString("subURI")
+}
+
+// GetGlobalReset returns the cron spec for resetting all clients' traffic;
+// empty or "off" means disabled.
+func (s *SettingService) GetGlobalReset() (string, error) {
+	return s.getString("globalReset")
+}
+
+// GetGlobalResetLast returns the unix time of the next armed global traffic
+// reset (despite the name), or 0 when no boundary is armed yet.
+func (s *SettingService) GetGlobalResetLast() (int64, error) {
+	str, err := s.getString("globalResetLast")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(str, 10, 64)
+}
+
+func (s *SettingService) SetGlobalResetLast(value int64) error {
+	return s.setString("globalResetLast", strconv.FormatInt(value, 10))
 }
 
 func (s *SettingService) GetFinalSubURI(host string) (string, error) {
@@ -362,6 +463,10 @@ func (s *SettingService) SaveConfig(tx *gorm.DB, config json.RawMessage) error {
 	return tx.Model(model.Setting{}).Where("key = ?", "config").Update("value", string(configs)).Error
 }
 
+func normalizeSettingValue(value string) string {
+	return strings.TrimSpace(value)
+}
+
 func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	var err error
 	var settings map[string]string
@@ -369,7 +474,24 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if err = validateTrafficGuardSettings(tx, settings); err != nil {
+		return err
+	}
 	for key, obj := range settings {
+		if protectedSettings[key] {
+			continue
+		}
+		// An unknown key would UPDATE zero rows and report success. Rejecting
+		// it instead surfaces a typo in the caller rather than silently
+		// dropping the value.
+		if _, known := defaultValueMap[key]; !known {
+			return common.NewError("unknown setting: ", key)
+		}
+
+		// Ignore accidental surrounding whitespace while preserving spaces
+		// inside values such as certificate paths and URLs.
+		obj = normalizeSettingValue(obj)
+
 		// Secure file existence check
 		if obj != "" && (key == "webCertFile" ||
 			key == "webKeyFile" ||
@@ -392,6 +514,30 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 			}
 		}
 
+		// A bad spec used to be accepted here and only logged at the next
+		// panel start, so the reset silently never ran.
+		if key == "globalReset" && obj != "" && obj != "off" {
+			if _, err = CronParser.Parse(obj); err != nil {
+				return common.NewError("invalid cron spec <", obj, ">: ", err)
+			}
+		}
+		if key == "trafficResetCron" && obj != "" {
+			if _, err = CronParser.Parse(obj); err != nil {
+				return common.NewError("invalid traffic reset cron spec <", obj, ">: ", err)
+			}
+		}
+		// globalResetLast holds the next boundary of the old schedule. Clear it
+		// on a change so the reset job arms the new one instead of waiting out
+		// the old period (a monthly-to-daily switch looked dead for a month).
+		if key == "globalReset" {
+			var old model.Setting
+			if tx.Where("key = ?", key).Limit(1).Find(&old).Error == nil && old.Value != obj {
+				if err = tx.Model(model.Setting{}).Where("key = ?", "globalResetLast").Update("value", "0").Error; err != nil {
+					return err
+				}
+			}
+		}
+
 		// Delete all stats if it is set to 0
 		if key == "trafficAge" && obj == "0" {
 			err = tx.Where("id > 0").Delete(model.Stats{}).Error
@@ -399,12 +545,114 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
-		err = tx.Model(model.Setting{}).Where("key = ?", key).Update("value", obj).Error
-		if err != nil {
-			return err
+		// Upsert. A plain UPDATE affects zero rows and reports success when the
+		// row does not exist yet, and rows are only created lazily the first
+		// time GetAllSetting runs -- so on a fresh install the settings form
+		// could report a successful save that wrote nothing.
+		res := tx.Model(model.Setting{}).Where("key = ?", key).Update("value", obj)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			if err := tx.Create(&model.Setting{Key: key, Value: obj}).Error; err != nil {
+				return err
+			}
 		}
 	}
-	return err
+	// The web and sub servers refuse to start when only one of a cert/key
+	// pair is set, and the per-key checks above cannot see that: a half pair
+	// saved here only fails at the next restart, when the panel is already
+	// down and the operator cannot fix it from the panel. Reject a save that
+	// touches a pair and leaves it half set, with the same message the
+	// servers log, while the operator is still here to act on it.
+	for _, pair := range [][2]string{
+		{"webCertFile", "webKeyFile"},
+		{"subCertFile", "subKeyFile"},
+	} {
+		if _, touched := settings[pair[0]]; !touched {
+			if _, touched := settings[pair[1]]; !touched {
+				continue
+			}
+		}
+		values := make([]string, 2)
+		for i, key := range pair {
+			var row model.Setting
+			if err := tx.Where("key = ?", key).Limit(1).Find(&row).Error; err != nil {
+				return err
+			}
+			values[i] = row.Value
+		}
+		if (values[0] == "") != (values[1] == "") {
+			set, missing := pair[0], pair[1]
+			if values[0] == "" {
+				set, missing = pair[1], pair[0]
+			}
+			return common.NewError("TLS needs both a certificate and a key: ", set,
+				" is set but ", missing, " is empty. Set both to serve HTTPS, or clear both to serve HTTP.")
+		}
+	}
+	return nil
+}
+
+func validateTrafficGuardSettings(tx *gorm.DB, updates map[string]string) error {
+	keys := []string{"trafficQuotaGB", "trafficThrottleGB", "trafficRateMbps", "trafficStopGB", "trafficResetMode", "trafficResetCron"}
+	changed := false
+	for _, key := range keys {
+		if _, ok := updates[key]; ok {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
+		values[key] = defaultValueMap[key]
+	}
+	var rows []model.Setting
+	if err := tx.Where("key IN ?", keys).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		values[row.Key] = row.Value
+	}
+	for _, key := range keys {
+		if value, ok := updates[key]; ok {
+			values[key] = normalizeSettingValue(value)
+		}
+	}
+	parsePositive := func(key string) (int64, error) {
+		value, err := strconv.ParseInt(values[key], 10, 64)
+		if err != nil || value <= 0 || value > 1_000_000 {
+			return 0, common.NewError("setting ", key, " must be between 1 and 1000000")
+		}
+		return value, nil
+	}
+	quota, err := parsePositive("trafficQuotaGB")
+	if err != nil {
+		return err
+	}
+	throttle, err := parsePositive("trafficThrottleGB")
+	if err != nil || throttle > quota {
+		return common.NewError("trafficThrottleGB must be no greater than trafficQuotaGB")
+	}
+	stop, err := parsePositive("trafficStopGB")
+	if err != nil || stop < throttle || stop > quota {
+		return common.NewError("trafficStopGB must be at least trafficThrottleGB and no greater than trafficQuotaGB")
+	}
+	if _, err = parsePositive("trafficRateMbps"); err != nil {
+		return err
+	}
+	if values["trafficResetMode"] != "monthly" && values["trafficResetMode"] != "custom" {
+		return common.NewError("trafficResetMode must be monthly or custom")
+	}
+	if values["trafficResetMode"] == "custom" {
+		if _, err = CronParser.Parse(values["trafficResetCron"]); err != nil {
+			return common.NewError("invalid custom traffic reset cron: ", err)
+		}
+	}
+	return nil
 }
 
 func (s *SettingService) GetSubJsonExt() (string, error) {
@@ -413,6 +661,42 @@ func (s *SettingService) GetSubJsonExt() (string, error) {
 
 func (s *SettingService) GetSubClashExt() (string, error) {
 	return s.getString("subClashExt")
+}
+
+func (s *SettingService) GetSubCustomHeaders() (string, error) {
+	return s.getString("subCustomHeaders")
+}
+
+// GetSubClashNoDefGrp reports whether the default "Proxy"/"Auto" proxy-groups
+// should never be injected into a Clash subscription. When true, the config is
+// left with exactly the groups the user defined.
+func (s *SettingService) GetSubClashNoDefGrp() (bool, error) {
+	return s.getBool("subClashNoDefGrp")
+}
+
+// GetSubClashSprtAll reports whether a case-insensitive "all" entry inside a
+// custom proxy-group's "proxies" list should be expanded into every generated
+// proxy tag.
+func (s *SettingService) GetSubClashSprtAll() (bool, error) {
+	return s.getBool("subClashSprtAll")
+}
+
+// GetSubClashUdp reports whether generated Clash proxies should carry
+// "udp: true" by default. Mihomo disables UDP unless the proxy opts in, so
+// without it VLESS/VMess/Trojan/... nodes reach the client with UDP off.
+func (s *SettingService) GetSubClashUdp() (bool, error) {
+	return s.getBool("subClashUdp")
+}
+
+// GetMaintenance reports whether the operator has taken the core out of
+// service. It is stored rather than held in memory so a reboot in the middle of
+// maintenance does not quietly put users back online.
+func (s *SettingService) GetMaintenance() (bool, error) {
+	return s.getBool("maintenance")
+}
+
+func (s *SettingService) SetMaintenance(enabled bool) error {
+	return s.setString("maintenance", strconv.FormatBool(enabled))
 }
 
 func (s *SettingService) fileExists(path string) error {

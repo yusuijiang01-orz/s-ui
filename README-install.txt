@@ -1,0 +1,43 @@
+S-UI 流量保护版（Linux amd64）
+================================
+
+基于官方 S-UI v1.6.10 源码构建，版本标记为 1.6.10-traffic-guard.1。默认统计所选网卡的 RX + TX，按十进制 GB 显示。
+默认周期总量 500 GB、400 GB 后代理上下行各限 10 Mbps、490 GB 后停止代理会话。
+流量保护默认关闭；启用后从启用时开始累计，第一次启用不会自动补回此前已用流量。
+
+Debian 12 原生安装
+------------------
+发布到 GitHub 后，可以在 VPS 以 root 执行一行命令安装（自动下载并校验版本包）：
+
+   curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash
+
+如果 VPS 没有 curl，可先安装 curl，或使用 wget 下载这份 install.sh 后执行。
+
+也可以手动上传本压缩包并安装：
+
+1. 将本压缩包上传到服务器并解压。
+2. 以 root 执行：
+
+   cd 解压目录
+   bash install-traffic-guard.sh
+
+脚本仅接受 x86_64 Linux 和标准 /usr/local/s-ui + s-ui.service 原生安装。
+它会先把整个 /usr/local/s-ui 归档到 /root/s-ui-backups，再停服务、替换程序、
+运行官方数据库迁移命令并按原状态恢复服务。迁移或启动步骤报错时会从归档恢复目录。
+
+安装后
+------
+登录 S-UI 面板，在“设置”页启用“服务器流量保护”，选择网卡（auto 表示默认路由网卡），
+调整总量、限速/停止阈值和重置计划，然后保存。自定义 Cron 按面板设置的时区执行。
+比较服务商账单时，请记得面板统计的是该网卡收发之和；服务商的计费口径可能不同。
+
+S-UI 常规路由 TCP/UDP 与 TUN 代理流量会被限速/停止；管理面板、订阅服务与 SSH 不受影响。
+限速值按每个方向分别计算，因此 10 Mbps 表示下载最多 10 Mbps、上传最多 10 Mbps。
+
+恢复
+----
+备份位于 /root/s-ui-backups/s-ui-before-traffic-guard-*.tar.gz。
+停止 s-ui.service 后，以 root 在服务器执行：
+
+   tar -xzf /root/s-ui-backups/对应备份文件.tar.gz -C /
+   systemctl start s-ui.service
