@@ -225,6 +225,19 @@ func (a *ApiService) GetTrafficGuard(c *gin.Context) {
 	jsonObj(c, service.GetTrafficGuardStatus(), nil)
 }
 
+func (a *ApiService) CalibrateTraffic(c *gin.Context) {
+	usedBytes, err := strconv.ParseInt(c.PostForm("usedBytes"), 10, 64)
+	if err != nil || usedBytes < 0 {
+		jsonMsg(c, "", common.NewError("usedBytes must be a non-negative integer"))
+		return
+	}
+	if err = service.CalibrateTrafficGuardUsage(usedBytes); err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	jsonMsg(c, "set", nil)
+}
+
 func (a *ApiService) GetStatus(c *gin.Context) {
 	request := c.Query("r")
 	result := a.ServerService.GetStatus(request)

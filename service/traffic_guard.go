@@ -66,7 +66,10 @@ func GetTrafficGuardStatus() TrafficGuardStatus {
 func (g *TrafficGuard) Run() {
 	g.runMu.Lock()
 	defer g.runMu.Unlock()
+	g.runLocked()
+}
 
+func (g *TrafficGuard) runLocked() {
 	settings, err := g.GetAllSetting()
 	if err != nil {
 		g.setError(err)
@@ -213,6 +216,68 @@ func (g *TrafficGuard) Run() {
 	g.mu.Lock()
 	g.status = status
 	g.mu.Unlock()
+}
+
+func CalibrateTrafficGuardUsage(usedBytes int64) error {
+	return defaultTrafficGuard.CalibrateUsedBytes(usedBytes)
+}
+
+// CalibrateUsedBytes replaces the current period's total and synchronizes the
+// interface counters so only traffic after calibration is added to it.
+func (g *TrafficGuard) CalibrateUsedBytes(usedBytes int64) error {
+	if usedBytes < 0 {
+		return fmt.Errorf("used traffic cannot be negative")
+	}
+	g.runMu.Lock()
+	defer g.runMu.Unlock()
+
+	settings, err := g.GetAllSetting()
+	if err != nil {
+		return err
+	}
+	enabled, _ := strconv.ParseBool((*settings)["trafficGuardEnabled"])
+	if !enabled {
+		return fmt.Errorf("enable traffic protection before calibrating usage")
+	}
+
+	// Bring the saved RX/TX counters current first. The lock prevents the
+	// periodic sampler from racing the manual correction.
+	g.runLocked()
+	status := GetTrafficGuardStatus()
+	if status.Error != "" {
+		return fmt.Errorf("cannot sample traffic before calibration: %s", status.Error)
+	}
+	if !status.Enabled {
+		return fmt.Errorf("traffic protection is not active")
+	}
+
+	stateText, err := g.getString("trafficGuardState")
+	if err != nil {
+		return err
+	}
+	var state trafficUsageState
+	if err = json.Unmarshal([]byte(stateText), &state); err != nil {
+		return fmt.Errorf("decode saved traffic state: %w", err)
+	}
+	if !state.Initialized {
+		return fmt.Errorf("traffic counters are not initialized yet; refresh and try again")
+	}
+	state.UsedBytes = usedBytes
+	stateData, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if err = g.saveSetting("trafficGuardState", string(stateData)); err != nil {
+		return err
+	}
+
+	// Recalculate throttling/stopping immediately using the corrected total.
+	g.runLocked()
+	status = GetTrafficGuardStatus()
+	if status.Error != "" {
+		return fmt.Errorf("traffic usage was calibrated but policy refresh failed: %s", status.Error)
+	}
+	return nil
 }
 
 func (g *TrafficGuard) setError(err error) {

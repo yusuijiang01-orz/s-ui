@@ -58,7 +58,7 @@
               <span>{{ $t('setting.trafficGuardInterface') }}: <strong>{{ status.interface || settings.trafficGuardInterface }}</strong></span>
               <span v-if="status.nextReset">
                 {{ $t('setting.trafficGuardNextReset') }}:
-                <strong>{{ new Date(status.nextReset * 1000).toLocaleString() }}</strong>
+                <strong>{{ formatNextReset(status.nextReset) }}</strong>
               </span>
             </div>
             <v-alert
@@ -101,6 +101,43 @@
         </v-card>
       </v-col>
     </v-row>
+
+    <v-card class="sui-panel traffic-calibration mt-4" :loading="calibrating">
+      <v-card-text>
+        <div class="traffic-config__heading">
+          <div>
+            <span class="sui-kicker">{{ $t('setting.trafficGuardUsage') }}</span>
+            <h2 class="traffic-config__title">{{ $t('setting.trafficCalibrationTitle') }}</h2>
+          </div>
+        </div>
+        <p class="traffic-calibration__hint">{{ $t('setting.trafficCalibrationHint') }}</p>
+        <v-row align="center">
+          <v-col cols="12" sm="6" md="4">
+            <v-text-field
+              v-model.number="calibrationGB"
+              type="number"
+              min="0"
+              step="0.01"
+              suffix="GB"
+              :label="$t('setting.trafficCalibrationValue')"
+              prepend-inner-icon="mdi-counter"
+            />
+          </v-col>
+          <v-col cols="12" sm="6" md="4">
+            <v-btn
+              color="primary"
+              variant="flat"
+              prepend-icon="mdi-tune-variant"
+              :loading="calibrating"
+              :disabled="!status.enabled || calibrationGB === null || !Number.isFinite(calibrationGB) || calibrationGB < 0"
+              @click="calibrateUsage"
+            >
+              {{ $t('setting.trafficCalibrationAction') }}
+            </v-btn>
+          </v-col>
+        </v-row>
+      </v-card-text>
+    </v-card>
 
     <v-card class="sui-panel traffic-config mt-4" :loading="loading">
       <v-card-text>
@@ -174,15 +211,54 @@
               prepend-inner-icon="mdi-stop-circle-outline"
             />
           </v-col>
-          <v-col v-if="settings.trafficResetMode === 'custom'" cols="12" sm="6" lg="4">
-            <v-text-field
-              v-model="settings.trafficResetCron"
-              placeholder="0 0 1 * *"
-              :label="$t('setting.trafficResetCron')"
-              :hint="$t('setting.trafficResetCronHint')"
-              persistent-hint
-              prepend-inner-icon="mdi-calendar-clock"
-            />
+          <v-col v-if="settings.trafficResetMode === 'custom'" cols="12">
+            <v-row>
+              <v-col cols="12" sm="4">
+                <v-select
+                  :model-value="resetDay"
+                  :items="dayOptions"
+                  :label="$t('setting.trafficResetDay')"
+                  :hint="$t('setting.trafficResetDayHint')"
+                  persistent-hint
+                  :suffix="$t('date.d')"
+                  prepend-inner-icon="mdi-calendar-day"
+                  @update:model-value="updateResetSchedule('day', Number($event))"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-select
+                  :model-value="resetHour"
+                  :items="hourOptions"
+                  :label="$t('setting.trafficResetHour')"
+                  :suffix="$t('date.h')"
+                  prepend-inner-icon="mdi-clock-time-four-outline"
+                  @update:model-value="updateResetSchedule('hour', Number($event))"
+                />
+              </v-col>
+              <v-col cols="12" sm="4">
+                <v-select
+                  :model-value="resetMinute"
+                  :items="minuteOptions"
+                  :label="$t('setting.trafficResetMinute')"
+                  :suffix="$t('date.m')"
+                  prepend-inner-icon="mdi-clock-outline"
+                  @update:model-value="updateResetSchedule('minute', Number($event))"
+                />
+              </v-col>
+            </v-row>
+            <v-alert
+              v-if="unsupportedResetCron"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mt-2"
+            >
+              {{ $t('setting.trafficResetCronLegacyHint') }}
+            </v-alert>
+            <div v-else class="traffic-reset-preview">
+              <v-icon icon="mdi-calendar-check-outline" />
+              <span>{{ $t('setting.trafficResetPreview', { day: resetDay, time: resetTime, timezone: panelTimezone }) }}</span>
+            </div>
           </v-col>
         </v-row>
       </v-card-text>
@@ -240,6 +316,8 @@ const defaults: TrafficSettings = {
 
 const loading = ref(false)
 const saving = ref(false)
+const calibrating = ref(false)
+const calibrationGB = ref<number | null>(null)
 const settings = ref<TrafficSettings>({ ...defaults })
 const original = ref<TrafficSettings>({ ...defaults })
 const status = ref<TrafficGuardStatus>({
@@ -251,11 +329,20 @@ const status = ref<TrafficGuardStatus>({
   nextReset: 0,
 })
 let statusTimer: ReturnType<typeof setInterval> | undefined
+const resetDay = ref(1)
+const resetHour = ref(0)
+const resetMinute = ref(0)
+const unsupportedResetCron = ref(false)
+const panelTimezone = ref('Asia/Tehran')
 
+const dayOptions = Array.from({ length: 31 }, (_, index) => index + 1)
+const hourOptions = Array.from({ length: 24 }, (_, index) => index)
+const minuteOptions = Array.from({ length: 60 }, (_, index) => index)
 const resetModes = computed(() => [
   { title: i18n.global.t('setting.trafficResetMonthly'), value: 'monthly' },
   { title: i18n.global.t('setting.trafficResetCustom'), value: 'custom' },
 ])
+const resetTime = computed(() => `${String(resetHour.value).padStart(2, '0')}:${String(resetMinute.value).padStart(2, '0')}`)
 const hasChanges = computed(() => settingKeys.some((key) => settings.value[key] !== original.value[key]))
 const guardEnabled = computed({
   get: () => settings.value.trafficGuardEnabled === 'true',
@@ -304,6 +391,18 @@ const loadSettings = async () => {
   for (const key of settingKeys) {
     if (msg.obj[key] !== undefined) values[key] = msg.obj[key]
   }
+  if (msg.obj.timeLocation) panelTimezone.value = msg.obj.timeLocation
+  const parsedSchedule = parseMonthlySchedule(values.trafficResetCron)
+  unsupportedResetCron.value = values.trafficResetMode === 'custom' && parsedSchedule === undefined
+  if (parsedSchedule) {
+    resetDay.value = parsedSchedule.day
+    resetHour.value = parsedSchedule.hour
+    resetMinute.value = parsedSchedule.minute
+  } else {
+    resetDay.value = 1
+    resetHour.value = 0
+    resetMinute.value = 0
+  }
   settings.value = values
   original.value = { ...values }
 }
@@ -311,6 +410,64 @@ const loadSettings = async () => {
 const refreshStatus = async () => {
   const msg = await HttpUtils.get<TrafficGuardStatus>('api/trafficGuard')
   if (msg.success) status.value = msg.obj
+}
+
+const calibrateUsage = async () => {
+  if (calibrationGB.value === null || !Number.isFinite(calibrationGB.value) || calibrationGB.value < 0) return
+  calibrating.value = true
+  const usedBytes = Math.round(calibrationGB.value * 1_000_000_000)
+  const msg = await HttpUtils.post('api/calibrateTraffic', { usedBytes })
+  if (msg.success) {
+    push.success({
+      title: i18n.global.t('success'),
+      message: i18n.global.t('setting.trafficCalibrationDone'),
+      duration: 5000,
+    })
+    await refreshStatus()
+  }
+  calibrating.value = false
+}
+
+const parseMonthlySchedule = (expression: string) => {
+  const fields = expression.trim().split(/\s+/)
+  let minute: string
+  let hour: string
+  let day: string
+  if (fields.length === 5) {
+    ;[minute, hour, day] = fields
+    if (fields[3] !== '*' || fields[4] !== '*') return undefined
+  } else if (fields.length === 6 && fields[0] === '0') {
+    ;[, minute, hour, day] = fields
+    if (fields[4] !== '*' || fields[5] !== '*') return undefined
+  } else {
+    return undefined
+  }
+
+  if (![minute, hour, day].every((part) => /^\d+$/.test(part))) return undefined
+  const values = { minute: Number(minute), hour: Number(hour), day: Number(day) }
+  if (values.minute > 59 || values.hour > 23 || values.day < 1 || values.day > 31) return undefined
+  return values
+}
+
+const updateResetSchedule = (part: 'day' | 'hour' | 'minute', value: number) => {
+  if (part === 'day') resetDay.value = value
+  if (part === 'hour') resetHour.value = value
+  if (part === 'minute') resetMinute.value = value
+  unsupportedResetCron.value = false
+  settings.value.trafficResetCron = `${resetMinute.value} ${resetHour.value} ${resetDay.value} * *`
+}
+
+const formatNextReset = (timestamp: number) => {
+  const date = new Date(timestamp * 1000)
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: panelTimezone.value,
+    }).format(date)
+  } catch {
+    return date.toLocaleString()
+  }
 }
 
 const save = async () => {
@@ -450,6 +607,19 @@ const formatTrafficGB = (bytes: number) => (bytes / 1_000_000_000).toFixed(2)
 .traffic-note :deep(.v-icon) {
   flex: 0 0 auto;
   color: var(--sui-blue);
+}
+
+.traffic-reset-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px solid rgba(9, 127, 232, 0.16);
+  border-radius: var(--sui-radius-md);
+  background: var(--sui-blue-soft);
+  color: var(--sui-blue-strong);
+  font-weight: 600;
 }
 
 .traffic-config__title {
