@@ -79,6 +79,9 @@ jobs:
   build-linux:
     name: build-${{ matrix.platform }}
     needs: build-frontend
+    # amd64 is required by the one-command installer; secondary architectures
+    # should not prevent that release asset from being published.
+    continue-on-error: ${{ matrix.platform != 'amd64' }}
     # The `always()` on build-frontend only rescues that job: a skipped `test`
     # keeps propagating down the graph unless every dependent repeats it.
     if: ${{ always() && needs.build-frontend.result == 'success' }}
