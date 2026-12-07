@@ -238,6 +238,7 @@ export default {
     trafficGuardHint: "Counts RX + TX on the selected NIC in decimal GB. At 400 GB only proxy traffic is throttled; at 490 GB proxy connections stop. The panel and SSH stay available. The rate applies separately to upload and download. Counting starts when enabled.",
     trafficGuardEnabled: "Enable traffic guard",
     trafficGuardUsage: "Host NIC traffic this cycle",
+    trafficGuardRemaining: "Traffic remaining",
     trafficCalibrationTitle: "Reconcile with provider usage",
     trafficCalibrationHint: "Enter the traffic used this period shown by your provider. This replaces the current total; it is not added to it. The selected interface will continue counting from now, and any matching throttle or stop threshold will take effect immediately.",
     trafficCalibrationValue: "Current provider usage",

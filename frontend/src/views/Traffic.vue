@@ -42,6 +42,9 @@
                   {{ formatTrafficGB(status.usedBytes) }}
                   <span>/ {{ formatTrafficGB(status.quotaBytes || quotaBytes) }} GB</span>
                 </div>
+                <div class="traffic-remaining">
+                  {{ $t('setting.trafficGuardRemaining') }}: {{ formatTrafficGB(remainingBytes) }} GB
+                </div>
               </div>
               <v-chip :color="stateColor" variant="tonal" prepend-icon="mdi-circle-medium">
                 {{ $t(`setting.trafficGuardState_${status.state}`) }}
@@ -363,6 +366,7 @@ const trafficProgress = computed(() => {
   const quota = status.value.quotaBytes || quotaBytes.value
   return quota > 0 ? Math.min(100, status.value.usedBytes / quota * 100) : 0
 })
+const remainingBytes = computed(() => Math.max(0, (status.value.quotaBytes || quotaBytes.value) - status.value.usedBytes))
 const stateColor = computed(() => {
   if (status.value.state === 'stopped' || status.value.state === 'error') return 'error'
   if (status.value.state === 'throttled') return 'warning'
@@ -619,6 +623,13 @@ const formatTrafficGB = (bytes: number) => (bytes / 1_000_000_000).toFixed(2)
   border-radius: var(--sui-radius-md);
   background: var(--sui-blue-soft);
   color: var(--sui-blue-strong);
+  font-weight: 600;
+}
+
+.traffic-remaining {
+  margin-top: 4px;
+  color: var(--sui-muted);
+  font-size: 0.95rem;
   font-weight: 600;
 }
 

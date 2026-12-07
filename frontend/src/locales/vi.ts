@@ -238,6 +238,7 @@ export default {
     trafficGuardHint: "Đếm tổng nhận và gửi trên card mạng đã chọn theo GB thập phân. Sau 400 GB chỉ giới hạn proxy; sau 490 GB dừng kết nối proxy. Bảng điều khiển và SSH vẫn hoạt động. Tốc độ áp dụng riêng cho tải lên và tải xuống. Bắt đầu đếm khi bật.",
     trafficGuardEnabled: "Bật giới hạn lưu lượng",
     trafficGuardUsage: "Lưu lượng card mạng trong chu kỳ",
+    trafficGuardRemaining: "Lưu lượng còn lại",
     trafficCalibrationTitle: "Đối soát lưu lượng với nhà cung cấp",
     trafficCalibrationHint: "Nhập lưu lượng đã dùng trong kỳ này theo số liệu của nhà cung cấp. Giá trị này thay thế tổng hiện tại, không cộng thêm. Bộ đếm card mạng tiếp tục từ thời điểm này và ngưỡng giới hạn hoặc dừng sẽ được áp dụng ngay.",
     trafficCalibrationValue: "Lưu lượng hiện tại theo nhà cung cấp",

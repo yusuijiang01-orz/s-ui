@@ -238,6 +238,7 @@ export default {
     trafficGuardHint: "按所选网卡收发总量（十进制 GB）计量；400 GB 后只限制代理流量，490 GB 后停止代理连接。面板和 SSH 保持可用；限速值分别作用于上传和下载。首次启用从此刻开始累计。",
     trafficGuardEnabled: "启用流量保护",
     trafficGuardUsage: "本周期整机网卡收发",
+    trafficGuardRemaining: "剩余流量",
     trafficCalibrationTitle: "与服务商流量校对",
     trafficCalibrationHint: "填入服务商显示的本周期已用流量（这是校准后的总量，不是额外增加量）。保存后继续累计当前网卡收发流量，并立即按阈值执行限速或停止代理。",
     trafficCalibrationValue: "服务商当前已用流量",
