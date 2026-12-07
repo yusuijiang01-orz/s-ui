@@ -70,49 +70,6 @@
       />
       <v-window v-model="tab">
         <v-window-item value="t1">
-          <v-card variant="tonal" class="mb-4">
-            <v-card-text>
-              <div class="text-subtitle-1 mb-2">{{ $t('setting.trafficGuardTitle') }}</div>
-              <div class="text-caption mb-3">{{ $t('setting.trafficGuardHint') }}</div>
-              <div v-if="trafficStatus.enabled" class="mb-2">
-                {{ $t('setting.trafficGuardUsage') }}:
-                {{ formatTrafficGB(trafficStatus.usedBytes) }} / {{ formatTrafficGB(trafficStatus.quotaBytes) }} GB
-                <span class="ml-2">{{ $t(`setting.trafficGuardState_${trafficStatus.state}`) }}</span>
-                <v-progress-linear :model-value="trafficProgress" color="primary" class="mt-2" />
-                <div class="text-caption mt-1">
-                  {{ $t('setting.trafficGuardInterface') }}: {{ trafficStatus.interface }}
-                  <span v-if="trafficStatus.nextReset"> · {{ $t('setting.trafficGuardNextReset') }}: {{ new Date(trafficStatus.nextReset * 1000).toLocaleString() }}</span>
-                </div>
-              </div>
-              <v-alert v-if="trafficStatus.error" type="error" density="compact" variant="tonal">{{ trafficStatus.error }}</v-alert>
-            </v-card-text>
-          </v-card>
-          <v-row class="mb-2">
-            <v-col cols="12" sm="6" md="4">
-              <v-switch v-model="trafficGuardEnabled" color="primary" :label="$t('setting.trafficGuardEnabled')" hide-details />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-text-field v-model="settings.trafficGuardInterface" :label="$t('setting.trafficGuardInterface')" :hint="$t('setting.trafficGuardInterfaceHint')" persistent-hint />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-text-field v-model.number="trafficQuotaGB" type="number" min="1" :label="$t('setting.trafficQuotaGB')" suffix="GB" />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-text-field v-model.number="trafficThrottleGB" type="number" min="1" :label="$t('setting.trafficThrottleGB')" suffix="GB" />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-text-field v-model.number="trafficRateMbps" type="number" min="1" :label="$t('setting.trafficRateMbps')" suffix="Mbps" />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-text-field v-model.number="trafficStopGB" type="number" min="1" :label="$t('setting.trafficStopGB')" suffix="GB" />
-            </v-col>
-            <v-col cols="12" sm="6" md="4">
-              <v-select v-model="settings.trafficResetMode" :items="[{title: $t('setting.trafficResetMonthly'), value: 'monthly'}, {title: $t('setting.trafficResetCustom'), value: 'custom'}]" item-title="title" item-value="value" :label="$t('setting.trafficResetMode')" />
-            </v-col>
-            <v-col v-if="settings.trafficResetMode === 'custom'" cols="12" sm="6" md="4">
-              <v-text-field v-model="settings.trafficResetCron" :label="$t('setting.trafficResetCron')" placeholder="0 0 1 * *" :hint="$t('setting.trafficResetCronHint')" persistent-hint />
-            </v-col>
-          </v-row>
           <v-row>
             <v-col
               cols="12"
@@ -434,7 +391,7 @@
 
 <script lang="ts" setup>
 import { i18n } from '@/locales'
-import { Ref, computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { Ref, computed, inject, onMounted, ref } from 'vue'
 import HttpUtils from '@/plugins/httputil'
 import { FindDiff } from '@/plugins/utils'
 import SubJsonExtVue from '@/components/SubJsonExt.vue'
@@ -488,27 +445,9 @@ const settings = ref({
 // The panel settings, exactly as the block above spells them out.
 type PanelSettings = typeof settings.value
 
-type TrafficGuardStatus = { enabled: boolean; interface: string; usedBytes: number; quotaBytes: number; state: string; nextReset: number; error?: string }
-const trafficStatus = ref<TrafficGuardStatus>({ enabled: false, interface: '', usedBytes: 0, quotaBytes: 0, state: 'disabled', nextReset: 0 })
-let trafficStatusTimer: ReturnType<typeof setInterval> | undefined
-
 onMounted(async () => {
-  loading.value = true
   await loadData()
-  await refreshTrafficStatus()
-  trafficStatusTimer = setInterval(refreshTrafficStatus, 5000)
-  loading.value = false
 })
-
-onUnmounted(() => { if (trafficStatusTimer) clearInterval(trafficStatusTimer) })
-
-const refreshTrafficStatus = async () => {
-  const msg = await HttpUtils.get<TrafficGuardStatus>('api/trafficGuard')
-  if (msg.success) trafficStatus.value = msg.obj
-}
-
-const formatTrafficGB = (bytes: number) => (bytes / 1_000_000_000).toFixed(2)
-const trafficProgress = computed(() => trafficStatus.value.quotaBytes > 0 ? Math.min(100, trafficStatus.value.usedBytes / trafficStatus.value.quotaBytes * 100) : 0)
 
 const loadData = async () => {
   loading.value = true
@@ -538,7 +477,6 @@ const save = async () => {
       message: i18n.global.t('actions.set') + " " + i18n.global.t('pages.settings')
     })
     setData(msg.obj.settings)
-    await refreshTrafficStatus()
   }
   loading.value = false
 }
@@ -640,20 +578,6 @@ const subUpdates = computed({
   get: () => { return settings.value.subUpdates.length>0 ? parseInt(settings.value.subUpdates) : 12 },
   set: (v:number) => { settings.value.subUpdates = v>0 ? v.toString() : "12" }
 })
-
-const trafficGuardEnabled = computed({
-  get: () => settings.value.trafficGuardEnabled === 'true',
-  set: (v: boolean) => { settings.value.trafficGuardEnabled = v ? 'true' : 'false' }
-})
-
-const trafficNumber = (key: 'trafficQuotaGB' | 'trafficThrottleGB' | 'trafficRateMbps' | 'trafficStopGB', fallback: number) => computed({
-  get: () => settings.value[key] ? parseInt(settings.value[key], 10) : fallback,
-  set: (v: number) => { settings.value[key] = Number.isFinite(v) && v > 0 ? Math.floor(v).toString() : fallback.toString() }
-})
-const trafficQuotaGB = trafficNumber('trafficQuotaGB', 500)
-const trafficThrottleGB = trafficNumber('trafficThrottleGB', 400)
-const trafficRateMbps = trafficNumber('trafficRateMbps', 10)
-const trafficStopGB = trafficNumber('trafficStopGB', 490)
 
 const stateChange = computed(() => {
   return !FindDiff.deepCompare(settings.value,oldSettings.value)

@@ -1,14 +1,7 @@
 <template>
-  <v-app style="overflow: auto;">
-    <drawer
-      :is-mobile="isMobile"
-      :display-drawer="displayDrawer"
-      @toggle-drawer="toggleDrawer"
-    />
-    <default-bar
-      :is-mobile="isMobile"
-      @toggle-drawer="toggleDrawer"
-    />
+  <v-app class="s-shell">
+    <drawer :isMobile="isMobile" :displayDrawer="displayDrawer" @toggleDrawer="toggleDrawer" />
+    <default-bar :isMobile="isMobile" @toggleDrawer="toggleDrawer" />
     <default-view />
     <update-modal v-model="updateVisible" />
   </v-app>
@@ -28,26 +21,25 @@ const { smAndDown } = useDisplay()
 const displayDrawer = ref(false)
 
 const toggleDrawer = () => {
-  displayDrawer.value = !displayDrawer.value
+  if (smAndDown.value) displayDrawer.value = !displayDrawer.value
 }
 
+watch(smAndDown, (value) => {
+  displayDrawer.value = !value
+}, { immediate: true })
+
 const isMobile = computed((): boolean => smAndDown.value)
-
-// keep the drawer open on desktop and closed on mobile
-watch(smAndDown, (v) => { displayDrawer.value = !v }, { immediate: true })
-
 const { updateVisible } = storeToRefs(Data())
 
 onMounted(() => { Data().checkUpdate() })
 </script>
 
-<style>
-.v-card-subtitle {
-  text-align: center;
-  border-bottom: 1px solid gray;
-  min-height: 20px;
+<style scoped>
+.s-shell {
+  overflow: hidden;
 }
-.v-switch.v-input {
-  padding-inline-start: .6rem;
+
+:deep(.v-switch.v-input) {
+  padding-inline-start: 0.6rem;
 }
 </style>

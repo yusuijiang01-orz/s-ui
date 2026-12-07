@@ -65,6 +65,7 @@ export default {
     dns: "DNS",
     admins: "管理員",
     settings: "設定",
+    traffic: "流量管理",
   },
   main: {
     tiles: "資訊卡",
@@ -155,6 +156,8 @@ export default {
     update: "更新",
     submit: "送出",
     set: "設定",
+    refresh: "重新整理",
+    unsavedChanges: "有未儲存的變更",
     generate: "產生",
     disable: "停用",
     close: "關閉",

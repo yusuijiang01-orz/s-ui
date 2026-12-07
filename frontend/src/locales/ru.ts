@@ -65,6 +65,7 @@ export default {
     dns: "DNS",
     admins: "Администраторы",
     settings: "Настройки",
+    traffic: "Управление трафиком",
   },
   main: {
     tiles: "Плитки",
@@ -155,6 +156,8 @@ export default {
     update: "Обновить",
     submit: "Отправить",
     set: "Установить",
+    refresh: "Обновить",
+    unsavedChanges: "Есть несохранённые изменения",
     generate: "Генерировать",
     disable: "Отключить",
     close: "Закрыть",

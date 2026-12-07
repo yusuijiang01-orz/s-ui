@@ -65,6 +65,7 @@ export default {
     dns: "DNS",
     admins: "Admins",
     settings: "Settings",
+    traffic: "Traffic management",
   },
   main: {
     tiles: "Tiles",
@@ -155,6 +156,8 @@ export default {
     update: "Update",
     submit: "Submit",
     set: "Set",
+    refresh: "Refresh",
+    unsavedChanges: "Unsaved changes",
     generate: "Generate",
     disable: "Disable",
     close: "Close",

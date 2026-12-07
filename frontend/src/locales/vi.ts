@@ -65,6 +65,7 @@ export default {
     dns: "DNS",
     admins: "Quản trị viên",
     settings: "Cài đặt",
+    traffic: "Quản lý lưu lượng",
   },
   main: {
     tiles: "OHB",
@@ -155,6 +156,8 @@ export default {
     update: "Cập nhật",
     submit: "Gửi",
     set: "Đặt",
+    refresh: "Làm mới",
+    unsavedChanges: "Thay đổi chưa lưu",
     generate: "Tạo ra",
     disable: "Vô hiệu hóa",
     close: "Đóng",

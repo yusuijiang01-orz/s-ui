@@ -75,6 +75,11 @@ const routes = [
         name: 'pages.settings',
         component: () => import('@/views/Settings.vue'),
       },
+      {
+        path: '/traffic',
+        name: 'pages.traffic',
+        component: () => import('@/views/Traffic.vue'),
+      },
     ],
   },
 ]

@@ -74,7 +74,7 @@ Run as root to install or upgrade the traffic-guard build. The script downloads 
 curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash
 ```
 
-After installation, enable traffic protection in **Settings**. Defaults are 500 GB per cycle, 10 Mbps in each direction after 400 GB, and proxy stop after 490 GB. Traffic protection is off until enabled.
+After installation, open **Traffic management** in the sidebar to enable and configure protection. Defaults are 500 GB per cycle, 10 Mbps in each direction after 400 GB, and proxy stop after 490 GB. Traffic protection is off until enabled.
 
 ### Windows
 1. Download the latest Windows release from [this repository's Releases](https://github.com/yusuijiang01-orz/s-ui/releases)

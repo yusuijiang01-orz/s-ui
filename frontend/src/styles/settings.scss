@@ -9,12 +9,12 @@
 //   $color-pack: false
 // );
 @font-face {
-    font-display: swap;
-    font-family: 'Vazirmatn';
-    font-style: normal;
-    font-weight: 400;
-    src: url('@/assets/Vazirmatn-UI-NL-Regular.woff2') format('woff2');
-    unicode-range: U+0600-06FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE80-FEFC, U+0030-0039;
+  font-display: swap;
+  font-family: 'Vazirmatn';
+  font-style: normal;
+  font-weight: 400;
+  src: url('@/assets/Vazirmatn-UI-NL-Regular.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE80-FEFC, U+0030-0039;
 }
 $body-font-family: "Vazirmatn";
 
@@ -25,15 +25,269 @@ $typoOptions: text-h1, text-sm-h1, text-md-h1, text-lg-h1, text-h2, text-sm-h2,
   subtitle-1, subtitle-2, text-body-1, text-sm-body-1, text-md-body-1,
   text-lg-body-1, text-body-2, text-sm-body-2, text-md-body-2, text-lg-body-2,
   text-caption;
+
+:root {
+  --sui-bg: #f6f5f4;
+  --sui-surface: #ffffff;
+  --sui-surface-alt: #fbfaf8;
+  --sui-surface-panel: rgba(255, 255, 255, 0.82);
+  --sui-border-strong: rgba(0, 0, 0, 0.14);
+  --sui-text: rgba(0, 0, 0, 0.95);
+  --sui-muted: #615d59;
+  --sui-faint: #a39e98;
+  --sui-blue: #0075de;
+  --sui-blue-strong: #005bab;
+  --sui-blue-soft: #f2f9ff;
+  --sui-shadow:
+    rgba(0, 0, 0, 0.04) 0px 4px 18px,
+    rgba(0, 0, 0, 0.027) 0px 2.025px 7.84688px,
+    rgba(0, 0, 0, 0.02) 0px 0.8px 2.925px,
+    rgba(0, 0, 0, 0.01) 0px 0.175px 1.04062px;
+  --sui-shadow-deep:
+    rgba(0, 0, 0, 0.01) 0px 1px 3px,
+    rgba(0, 0, 0, 0.02) 0px 3px 7px,
+    rgba(0, 0, 0, 0.02) 0px 7px 15px,
+    rgba(0, 0, 0, 0.04) 0px 14px 28px,
+    rgba(0, 0, 0, 0.05) 0px 23px 52px;
+  --sui-radius-sm: 4px;
+  --sui-radius-md: 12px;
+  --sui-radius-lg: 16px;
+}
+
+html {
+  overflow-y: auto;
+  background: #f6f5f4;
+}
+
+body,
+#app,
+.v-application {
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(circle at top left, rgba(242, 249, 255, 0.9), transparent 30%),
+    linear-gradient(180deg, #fff 0%, #f6f5f4 100%);
+  color: rgba(0, 0, 0, 0.95);
+}
+
+* {
+  box-sizing: border-box;
+}
+
 body {
-  font-family: -apple-system, BlinkMacSystemFont, $body-font-family, sans-serif !important;
+  font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, $body-font-family, sans-serif !important;
+
   @each $typoOption in $typoOptions {
     .#{$typoOption} {
-      font-family: -apple-system, BlinkMacSystemFont, $body-font-family, sans-serif !important;
+      font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, $body-font-family, sans-serif !important;
     }
   }
 }
 
+.v-application {
+  color: var(--sui-text);
+  font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, $body-font-family, sans-serif !important;
+}
+
+.v-theme--dark {
+  --sui-bg: #151618;
+  --sui-surface: #1c1d20;
+  --sui-surface-alt: #232529;
+  --sui-surface-panel: rgba(28, 29, 32, 0.86);
+  --sui-border: rgba(255, 255, 255, 0.1);
+  --sui-border-strong: rgba(255, 255, 255, 0.16);
+  --sui-text: rgba(255, 255, 255, 0.95);
+  --sui-muted: #c0b9b0;
+  --sui-faint: #8f8a84;
+  --sui-blue-soft: rgba(98, 174, 240, 0.12);
+  --sui-shadow:
+    rgba(0, 0, 0, 0.22) 0px 8px 28px,
+    rgba(0, 0, 0, 0.16) 0px 2px 8px;
+  --sui-shadow-deep:
+    rgba(0, 0, 0, 0.28) 0px 10px 32px,
+    rgba(0, 0, 0, 0.2) 0px 2px 10px;
+}
+
+.v-application.v-theme--dark {
+  background:
+    radial-gradient(circle at top left, rgba(60, 97, 138, 0.25), transparent 24%),
+    linear-gradient(180deg, #17181b 0%, #111214 100%);
+  color: var(--sui-text);
+}
+
+.v-application [class*="text-"] {
+  letter-spacing: normal;
+}
+
 .v-btn {
   letter-spacing: 0;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.v-btn:not(.v-btn--icon) {
+  min-height: 42px;
+  padding-inline: 16px;
+}
+
+.v-btn--variant-elevated,
+.v-btn--variant-flat,
+.v-btn--variant-tonal {
+  box-shadow: var(--sui-shadow) !important;
+}
+
+.v-card,
+.v-sheet,
+.v-navigation-drawer,
+.v-menu > .v-overlay__content > .v-list,
+.v-dialog > .v-overlay__content > .v-card {
+  border: 1px solid var(--sui-border);
+  box-shadow: var(--sui-shadow);
+}
+
+.v-card,
+.v-sheet {
+  background: var(--sui-surface);
+}
+
+.v-list,
+.v-navigation-drawer {
+  background: transparent !important;
+}
+
+.v-theme--dark .v-card,
+.v-theme--dark .v-sheet,
+.v-theme--dark .v-dialog > .v-overlay__content > .v-card,
+.v-theme--dark .v-menu > .v-overlay__content > .v-list {
+  background: var(--sui-surface) !important;
+}
+
+
+.v-field {
+  border-radius: var(--sui-radius-md) !important;
+  overflow: visible !important;
+  min-height: 58px;
+}
+
+.v-field--variant-outlined .v-field__outline {
+  color: var(--sui-border-strong);
+}
+
+.v-field__field,
+.v-input,
+.v-input__control {
+  overflow: visible;
+}
+
+.v-field__input {
+  min-height: 58px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.v-field--variant-outlined .v-label.v-field-label--floating {
+  top: 2px;
+}
+
+.v-field--focused .v-field__outline {
+  color: var(--sui-blue) !important;
+}
+
+.v-field__input,
+.v-field__field input,
+.v-field__field textarea {
+  color: var(--sui-text);
+}
+
+.v-list-item-title,
+.v-card-title,
+.v-toolbar-title__placeholder,
+.v-label {
+  color: var(--sui-text);
+}
+
+.v-card-title {
+  letter-spacing: -0.25px;
+}
+
+.v-list-item-subtitle,
+.v-card-subtitle,
+.v-label.v-field-label,
+.v-field__append-inner,
+.v-field__prepend-inner,
+.v-messages {
+  color: var(--sui-muted) !important;
+}
+
+.v-theme--dark .v-field__field input,
+.v-theme--dark .v-field__field textarea,
+.v-theme--dark .v-field__input,
+.v-theme--dark .v-list-item-title,
+.v-theme--dark .v-card-title,
+.v-theme--dark .v-label,
+.v-theme--dark .v-icon {
+  color: var(--sui-text);
+}
+
+.v-theme--dark .v-list-item-subtitle,
+.v-theme--dark .v-card-subtitle,
+.v-theme--dark .v-messages,
+.v-theme--dark .v-field__append-inner,
+.v-theme--dark .v-field__prepend-inner {
+  color: var(--sui-muted) !important;
+}
+
+
+.v-overlay .v-list-item,
+.v-field__input {
+  direction: ltr;
+}
+
+.v-overlay__content:focus-visible,
+.v-btn:focus-visible,
+.v-list-item:focus-visible,
+.v-field:focus-within {
+  outline: 2px solid #097fe8;
+  outline-offset: 2px;
+}
+
+.sui-section-title {
+  font-size: clamp(2rem, 3vw, 3rem);
+  line-height: 1.02;
+  letter-spacing: -1.5px;
+  font-weight: 700;
+}
+
+.sui-display-title {
+  font-size: clamp(2.5rem, 5vw, 4rem);
+  line-height: 1;
+  letter-spacing: -2px;
+  font-weight: 700;
+}
+
+.sui-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(9, 127, 232, 0.12);
+  background: var(--sui-blue-soft);
+  color: #097fe8;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.125px;
+}
+
+.sui-muted {
+  color: var(--sui-muted) !important;
+}
+
+.sui-panel {
+  border: 1px solid var(--sui-border);
+  border-radius: var(--sui-radius-lg);
+  background: var(--sui-surface-panel);
+  box-shadow: var(--sui-shadow);
+  backdrop-filter: blur(10px);
 }

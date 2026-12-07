@@ -65,6 +65,7 @@ export default {
     dns: "DNS",
     admins: "ادمین‌ها",
     settings: "پیکربندی",
+    traffic: "مدیریت ترافیک",
   },
   main: {
     tiles: "کاشی‌ها",
@@ -155,6 +156,8 @@ export default {
     update: "بروزرسانی",
     submit: "ارسال",
     set: "تنظیم",
+    refresh: "بازخوانی",
+    unsavedChanges: "تغییرات ذخیره‌نشده",
     generate: "تولید",
     disable: "غیرفعال",
     close: "بستن",
