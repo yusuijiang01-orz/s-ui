@@ -385,6 +385,85 @@
           <SubClashExtVue :settings="settings" />
         </v-window-item>
       </v-window>
+
+      <v-card class="mt-6 certificate-renewal" variant="outlined">
+        <v-card-text>
+          <div class="certificate-renewal__heading">
+            <div>
+              <div class="text-overline">{{ $t('setting.sslManagement') }}</div>
+              <h2 class="text-h6">{{ $t('setting.sslRenewalTitle') }}</h2>
+            </div>
+            <v-btn
+              icon="mdi-refresh"
+              variant="text"
+              :loading="certificateLoading"
+              :aria-label="$t('actions.refresh')"
+              @click="loadCertificateStatus"
+            />
+          </div>
+
+          <v-alert
+            v-if="!certificateStatus.configured"
+            type="info"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+          >
+            {{ $t('setting.sslRenewalNoCertificate') }}
+          </v-alert>
+          <template v-else>
+            <v-row class="mt-2" align="center">
+              <v-col cols="12" sm="6" md="3">
+                <div class="certificate-renewal__label">{{ $t('setting.sslRenewalDomain') }}</div>
+                <div class="certificate-renewal__value">{{ certificateStatus.domain || '—' }}</div>
+              </v-col>
+              <v-col cols="12" sm="6" md="3">
+                <div class="certificate-renewal__label">{{ $t('setting.sslRenewalExpires') }}</div>
+                <div class="certificate-renewal__value">{{ formatCertificateDate(certificateStatus.expiresAt) }}</div>
+              </v-col>
+              <v-col cols="12" sm="6" md="3">
+                <div class="certificate-renewal__label">{{ $t('setting.sslRenewalRemaining') }}</div>
+                <div class="certificate-renewal__value" :class="{ 'certificate-renewal__value--expired': certificateStatus.remainingDays < 0 }">
+                  {{ certificateStatus.remainingDays }} {{ $t('date.d') }}
+                </div>
+              </v-col>
+              <v-col cols="12" sm="6" md="3">
+                <div class="certificate-renewal__label">{{ $t('setting.sslRenewalAuto') }}</div>
+                <div class="certificate-renewal__switch">
+                  <v-switch
+                    :model-value="certificateStatus.autoRenewEnabled"
+                    color="primary"
+                    hide-details
+                    inset
+                    :loading="certificateSaving"
+                    :disabled="!certificateStatus.renewalSupported || certificateSaving"
+                    :aria-label="$t('setting.sslRenewalAuto')"
+                    @update:model-value="setCertificateRenewal"
+                  />
+                  <v-chip :color="certificateStateColor" variant="tonal" size="small">
+                    {{ $t(certificateStateText) }}
+                  </v-chip>
+                </div>
+              </v-col>
+            </v-row>
+            <div v-if="certificateStatus.autoRenewEnabled && certificateStatus.nextRenewalAt" class="certificate-renewal__hint">
+              {{ $t('setting.sslRenewalSchedule', { days: certificateStatus.renewBeforeDays, date: formatCertificateDate(certificateStatus.nextRenewalAt) }) }}
+            </div>
+            <div v-else-if="!certificateStatus.renewalSupported" class="certificate-renewal__hint">
+              {{ certificateStatus.manualDNS ? $t('setting.sslRenewalManualDNS') : $t('setting.sslRenewalUnsupported') }}
+            </div>
+            <v-alert
+              v-if="certificateStatus.error"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mt-3"
+            >
+              {{ certificateStatus.error }}
+            </v-alert>
+          </template>
+        </v-card-text>
+      </v-card>
     </v-card-text>
   </v-card>
 </template>
@@ -401,6 +480,43 @@ import Data from '@/store/modules/data'
 const tab = ref("t1")
 const loading:Ref = inject('loading')?? ref(false)
 const oldSettings = ref<Record<string, string>>({})
+type CertificateStatus = {
+  configured: boolean
+  managed: boolean
+  renewalSupported: boolean
+  autoRenewEnabled: boolean
+  manualDNS: boolean
+  domain: string
+  expiresAt: string
+  remainingDays: number
+  renewBeforeDays: number
+  nextRenewalAt: string
+  error?: string
+}
+const emptyCertificateStatus = (): CertificateStatus => ({
+  configured: false,
+  managed: false,
+  renewalSupported: false,
+  autoRenewEnabled: false,
+  manualDNS: false,
+  domain: '',
+  expiresAt: '',
+  remainingDays: 0,
+  renewBeforeDays: 7,
+  nextRenewalAt: ''
+})
+const certificateStatus = ref<CertificateStatus>(emptyCertificateStatus())
+const certificateLoading = ref(false)
+const certificateSaving = ref(false)
+const certificateStateText = computed(() => {
+  if (!certificateStatus.value.configured) return 'setting.sslRenewalUnavailable'
+  if (!certificateStatus.value.renewalSupported) return 'setting.sslRenewalUnsupportedState'
+  return certificateStatus.value.autoRenewEnabled ? 'setting.sslRenewalOn' : 'setting.sslRenewalOff'
+})
+const certificateStateColor = computed(() => {
+  if (!certificateStatus.value.renewalSupported) return 'warning'
+  return certificateStatus.value.autoRenewEnabled ? 'success' : 'grey'
+})
 
 const settings = ref({
 	webListen: "",
@@ -447,7 +563,47 @@ type PanelSettings = typeof settings.value
 
 onMounted(async () => {
   await loadData()
+  await loadCertificateStatus()
 })
+
+const loadCertificateStatus = async () => {
+  certificateLoading.value = true
+  const msg = await HttpUtils.get<CertificateStatus>('api/certificateStatus')
+  if (msg.success) certificateStatus.value = { ...emptyCertificateStatus(), ...msg.obj }
+  certificateLoading.value = false
+}
+
+const setCertificateRenewal = async (enabled: boolean | null) => {
+  if (enabled === null) return
+  certificateSaving.value = true
+  const msg = await HttpUtils.post<CertificateStatus>('api/certificateRenewal', { enabled })
+  if (msg.success) {
+    certificateStatus.value = { ...emptyCertificateStatus(), ...msg.obj }
+    push.success({
+      title: i18n.global.t('success'),
+      duration: 5000,
+      message: i18n.global.t(enabled ? 'setting.sslRenewalEnabledMessage' : 'setting.sslRenewalDisabledMessage')
+    })
+  } else {
+    await loadCertificateStatus()
+  }
+  certificateSaving.value = false
+}
+
+const formatCertificateDate = (value: string) => {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  try {
+    return new Intl.DateTimeFormat(i18n.global.locale.value, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: settings.value.timeLocation || undefined
+    }).format(date)
+  } catch {
+    return date.toLocaleString()
+  }
+}
 
 const loadData = async () => {
   loading.value = true
@@ -583,3 +739,34 @@ const stateChange = computed(() => {
   return !FindDiff.deepCompare(settings.value,oldSettings.value)
 })
 </script>
+
+<style scoped>
+.certificate-renewal__heading,
+.certificate-renewal__switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.certificate-renewal__label {
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  font-size: 0.875rem;
+}
+
+.certificate-renewal__value {
+  font-size: 1.05rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.certificate-renewal__value--expired,
+.certificate-renewal__hint {
+  color: rgb(var(--v-theme-error));
+}
+
+.certificate-renewal__hint {
+  margin-top: 8px;
+  font-size: 0.9rem;
+}
+</style>

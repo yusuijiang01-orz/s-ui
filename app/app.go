@@ -85,6 +85,11 @@ func (a *APP) Start() error {
 	}
 
 	service.RunTrafficGuard()
+	go func() {
+		if err := service.EnsureCertificateAutoRenewal(); err != nil {
+			logger.Warning("certificate auto-renewal setup: ", err)
+		}
+	}()
 	// StartCore does nothing while maintenance is on, so say why rather than
 	// leave the operator looking at a panel that came up with no core.
 	if maintenance, mErr := a.SettingService.GetMaintenance(); mErr == nil && maintenance {

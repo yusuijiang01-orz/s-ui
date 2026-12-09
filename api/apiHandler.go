@@ -52,6 +52,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.ResetTraffic(c)
 	case "calibrateTraffic":
 		a.ApiService.CalibrateTraffic(c)
+	case "certificateRenewal":
+		a.ApiService.SetCertificateRenewal(c)
 	case "linkConvert":
 		a.ApiService.LinkConvert(c)
 	case "subConvert":
@@ -97,6 +99,8 @@ func (a *APIHandler) getHandler(c *gin.Context) {
 		a.ApiService.GetStats(c)
 	case "trafficGuard":
 		a.ApiService.GetTrafficGuard(c)
+	case "certificateStatus":
+		a.ApiService.GetCertificateStatus(c)
 	case "status":
 		a.ApiService.GetStatus(c)
 	case "onlines":

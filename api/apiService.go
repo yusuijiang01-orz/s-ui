@@ -225,6 +225,24 @@ func (a *ApiService) GetTrafficGuard(c *gin.Context) {
 	jsonObj(c, service.GetTrafficGuardStatus(), nil)
 }
 
+func (a *ApiService) GetCertificateStatus(c *gin.Context) {
+	jsonObj(c, service.GetCertificateStatus(), nil)
+}
+
+func (a *ApiService) SetCertificateRenewal(c *gin.Context) {
+	enabled, err := strconv.ParseBool(c.PostForm("enabled"))
+	if err != nil {
+		jsonMsg(c, "", common.NewError("enabled must be true or false"))
+		return
+	}
+	status, err := service.SetCertificateAutoRenewal(enabled)
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	jsonObj(c, status, nil)
+}
+
 func (a *ApiService) CalibrateTraffic(c *gin.Context) {
 	usedBytes, err := strconv.ParseInt(c.PostForm("usedBytes"), 10, 64)
 	if err != nil || usedBytes < 0 {
