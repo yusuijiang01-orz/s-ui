@@ -2,10 +2,12 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -13,10 +15,13 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const certificateRenewBeforeDays = 7
+
+var certificateIssueMu sync.Mutex
 
 type CertificateStatus struct {
 	Configured       bool      `json:"configured"`
@@ -30,6 +35,13 @@ type CertificateStatus struct {
 	RenewBeforeDays  int       `json:"renewBeforeDays"`
 	NextRenewalAt    time.Time `json:"nextRenewalAt"`
 	Error            string    `json:"error,omitempty"`
+}
+
+type CertificateIssueResult struct {
+	Status          CertificateStatus `json:"status"`
+	WebCertFile     string            `json:"webCertFile"`
+	WebKeyFile      string            `json:"webKeyFile"`
+	RestartRequired bool              `json:"restartRequired"`
 }
 
 type acmeCertificate struct {
@@ -58,7 +70,7 @@ func EnsureCertificateAutoRenewal() error {
 		return err
 	}
 	if !hasACMECron() {
-		if err := runACME("--install-cronjob"); err != nil {
+		if err := runACMEInHome(acmeHomeFromPath(cert.confPath), "--install-cronjob"); err != nil {
 			return err
 		}
 	}
@@ -96,7 +108,7 @@ func SetCertificateAutoRenewal(enabled bool) (CertificateStatus, error) {
 			return status, err
 		}
 		if !hasACMECron() {
-			if err := runACME("--install-cronjob"); err != nil {
+			if err := runACMEInHome(acmeHomeFromPath(cert.confPath), "--install-cronjob"); err != nil {
 				return status, err
 			}
 		}
@@ -108,11 +120,229 @@ func SetCertificateAutoRenewal(enabled bool) (CertificateStatus, error) {
 		if cert.ecc {
 			args = append(args, "--ecc")
 		}
-		if err := runACME(args...); err != nil {
+		if err := runACMEInHome(acmeHomeFromPath(cert.confPath), args...); err != nil {
 			return status, err
 		}
 	}
 	return GetCertificateStatus(), nil
+}
+
+// IssuePanelCertificate issues or force-renews the panel domain certificate,
+// installs it into the paths configured by S-UI, and enables automatic renewal.
+func IssuePanelCertificate() (CertificateIssueResult, error) {
+	certificateIssueMu.Lock()
+	defer certificateIssueMu.Unlock()
+
+	result := CertificateIssueResult{}
+	if runtime.GOOS != "linux" {
+		return result, fmt.Errorf("certificate issuance is available on Linux only")
+	}
+	settingService := &SettingService{}
+	settings, err := settingService.GetAllSetting()
+	if err != nil {
+		return result, err
+	}
+	domain := strings.TrimSuffix(strings.TrimSpace((*settings)["webDomain"]), ".")
+	if !validCertificateDomain(domain) {
+		return result, fmt.Errorf("set a valid public domain in the panel domain setting first")
+	}
+
+	certFile := strings.TrimSpace((*settings)["webCertFile"])
+	keyFile := strings.TrimSpace((*settings)["webKeyFile"])
+	if (certFile == "") != (keyFile == "") {
+		return result, fmt.Errorf("configure both the panel certificate and private-key paths, or clear both")
+	}
+	pathsNeedSaving := certFile == "" && keyFile == ""
+	var home string
+	if pathsNeedSaving {
+		home, err = currentHomeDir()
+		if err != nil {
+			return result, err
+		}
+		certDir := filepath.Join(home, "cert", domain)
+		if err = os.MkdirAll(certDir, 0700); err != nil {
+			return result, fmt.Errorf("create certificate directory: %w", err)
+		}
+		certFile = filepath.Join(certDir, "fullchain.pem")
+		keyFile = filepath.Join(certDir, "privkey.pem")
+	}
+	if filepath.Clean(certFile) == filepath.Clean(keyFile) {
+		return result, fmt.Errorf("certificate and private-key paths must be different")
+	}
+	if err = os.MkdirAll(filepath.Dir(certFile), 0755); err != nil {
+		return result, fmt.Errorf("create certificate output directory: %w", err)
+	}
+	if err = os.MkdirAll(filepath.Dir(keyFile), 0700); err != nil {
+		return result, fmt.Errorf("create private-key output directory: %w", err)
+	}
+
+	acmeHome := acmeHomeFromPath(certFile, keyFile)
+	if acmeHome == "" {
+		if home == "" {
+			home, err = currentHomeDir()
+			if err != nil {
+				return result, err
+			}
+		}
+		acmeHome = filepath.Join(home, ".acme.sh")
+	}
+	if _, err = os.Stat(filepath.Join(acmeHome, "acme.sh")); err != nil {
+		if _, lookErr := exec.LookPath("acme.sh"); lookErr != nil {
+			return result, fmt.Errorf("acme.sh is not installed; install it before requesting a certificate")
+		}
+		acmeHome = ""
+	}
+
+	existing, findErr := findACMECertificateByDomain(domain, acmeHome)
+	if findErr != nil {
+		return result, findErr
+	}
+	var issuedECC bool
+	if existing != nil && !existing.removed && !existing.manualDNS {
+		args := []string{"--renew", "-d", domain, "--force"}
+		if existing.ecc {
+			args = append(args, "--ecc")
+		}
+		if err = runACMEInHome(acmeHome, args...); err != nil {
+			return result, fmt.Errorf("certificate renewal failed; check DNS, network access, and the acme.sh log")
+		}
+		issuedECC = existing.ecc
+	} else {
+		// For a new certificate, a removed entry, or a previous manual-DNS
+		// entry without reusable credentials, issue via HTTP-01 on port 80.
+		args := []string{"--issue", "--server", "letsencrypt", "-d", domain, "--standalone", "--httpport", "80", "-k", "ec-256", "--force"}
+		if err = runACMEInHome(acmeHome, args...); err != nil {
+			return result, fmt.Errorf("certificate request failed; make sure this domain resolves to the server and public TCP port 80 is reachable")
+		}
+		issuedECC = true
+	}
+
+	managed, err := findACMECertificateByDomain(domain, acmeHome)
+	if err != nil {
+		return result, err
+	}
+	if managed == nil {
+		return result, fmt.Errorf("acme.sh issued the certificate but its renewal configuration could not be found")
+	}
+	if managed.ecc != issuedECC {
+		issuedECC = managed.ecc
+	}
+	if !certificatePathsMatch(certFile, keyFile, managed, acmeHome) {
+		args := []string{"--install-cert", "-d", domain, "--key-file", keyFile, "--fullchain-file", certFile}
+		if issuedECC {
+			args = append(args, "--ecc")
+		}
+		if err = runACMEInHome(acmeHome, args...); err != nil {
+			return result, fmt.Errorf("certificate was issued but could not be installed into the panel paths; check file permissions")
+		}
+	}
+
+	leaf, err := readX509Certificate(certFile)
+	if err != nil {
+		return result, fmt.Errorf("certificate was issued but the installed certificate could not be read")
+	}
+	if pathsNeedSaving {
+		if err = settingService.saveSetting("webCertFile", certFile); err != nil {
+			return result, fmt.Errorf("certificate installed, but saving the panel certificate path failed: %w", err)
+		}
+		if err = settingService.saveSetting("webKeyFile", keyFile); err != nil {
+			return result, fmt.Errorf("certificate installed, but saving the panel key path failed: %w", err)
+		}
+	}
+
+	managed, err = findACMECertificateByDomain(domain, acmeHome)
+	if err != nil || managed == nil {
+		if err == nil {
+			err = fmt.Errorf("acme.sh renewal configuration could not be found after installation")
+		}
+		return result, err
+	}
+	if managed.removed {
+		activePath := strings.TrimSuffix(managed.confPath, ".removed")
+		if _, statErr := os.Stat(activePath); statErr == nil {
+			return result, fmt.Errorf("another active acme.sh renewal entry already exists for this domain")
+		}
+		if err = os.Rename(managed.confPath, activePath); err != nil {
+			return result, fmt.Errorf("certificate installed, but enabling automatic renewal failed: %w", err)
+		}
+		managed.confPath = activePath
+		managed.removed = false
+	}
+	if err = configureRenewalWindow(leaf.NotAfter, managed.confPath); err != nil {
+		return result, fmt.Errorf("certificate installed, but setting its automatic renewal schedule failed: %w", err)
+	}
+	if !hasACMECron() {
+		if err = runACMEInHome(acmeHome, "--install-cronjob"); err != nil {
+			return result, fmt.Errorf("certificate installed, but acme.sh could not enable its scheduled renewer")
+		}
+	}
+
+	result.Status = GetCertificateStatus()
+	result.WebCertFile = certFile
+	result.WebKeyFile = keyFile
+	result.RestartRequired = pathsNeedSaving
+	if pathsNeedSaving {
+		if err = (&PanelService{}).RestartPanel(5 * time.Second); err != nil {
+			return result, fmt.Errorf("certificate installed, but the panel could not be restarted to apply it: %w", err)
+		}
+	}
+	return result, nil
+}
+
+func findACMECertificateByDomain(domain, acmeHome string) (*acmeCertificate, error) {
+	if acmeHome == "" {
+		home, err := currentHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		acmeHome = filepath.Join(home, ".acme.sh")
+	}
+	for _, dirName := range []string{domain + "_ecc", domain} {
+		base := filepath.Join(acmeHome, dirName, domain+".conf")
+		confPath := base
+		removed := false
+		if _, err := os.Stat(confPath); err != nil {
+			confPath = base + ".removed"
+			if _, removedErr := os.Stat(confPath); removedErr != nil {
+				continue
+			}
+			removed = true
+		}
+		values, err := readACMEConfig(confPath)
+		if err != nil {
+			return nil, err
+		}
+		return &acmeCertificate{
+			domain:    firstNonEmpty(values["Le_Domain"], domain),
+			ecc:       strings.HasSuffix(dirName, "_ecc"),
+			confPath:  confPath,
+			removed:   removed,
+			manualDNS: strings.EqualFold(values["Le_Webroot"], "dns") && values["Le_DNS"] == "",
+			values:    values,
+		}, nil
+	}
+	return nil, nil
+}
+
+func validCertificateDomain(domain string) bool {
+	if len(domain) < 4 || len(domain) > 253 || net.ParseIP(domain) != nil || strings.Contains(domain, "*") {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func readCertificateStatus() (CertificateStatus, *acmeCertificate, error) {
@@ -313,7 +543,10 @@ func configureRenewalWindow(expiresAt time.Time, confPath string) error {
 		return err
 	}
 	values := map[string]string{
-		"Le_RenewalDays":      "-7",
+		// acme.sh caps Le_RenewalDays at 80. Keep a valid value so it
+		// schedules future renewals at the earliest supported point; the
+		// explicit next-renew timestamp below targets seven days before expiry.
+		"Le_RenewalDays":      "80",
 		"Le_NextRenewTime":    fmt.Sprint(expiresAt.Add(-certificateRenewBeforeDays * 24 * time.Hour).Unix()),
 		"Le_NextRenewTimeStr": expiresAt.Add(-certificateRenewBeforeDays * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05 MST"),
 	}
@@ -374,23 +607,39 @@ func hasACMECron() bool {
 	return strings.Contains(text, "acme.sh") && strings.Contains(text, "--cron")
 }
 
-func runACME(args ...string) error {
+func runACMEInHome(acmeHome string, args ...string) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("automatic certificate renewal is supported on Linux only")
 	}
-	home, err := currentHomeDir()
+	if acmeHome == "" {
+		home, err := currentHomeDir()
+		if err != nil {
+			if _, lookErr := exec.LookPath("acme.sh"); lookErr != nil {
+				return err
+			}
+		} else {
+			acmeHome = filepath.Join(home, ".acme.sh")
+		}
+	}
+	homeForCommand, err := acmeHomeOwner(acmeHome)
 	if err != nil {
 		return err
 	}
-	binary := filepath.Join(home, ".acme.sh", "acme.sh")
-	if _, err = os.Stat(binary); err != nil {
+	binary := filepath.Join(acmeHome, "acme.sh")
+	if _, err := os.Stat(binary); err != nil {
 		binary, err = exec.LookPath("acme.sh")
 		if err != nil {
 			return fmt.Errorf("acme.sh is not installed")
 		}
 	}
-	cmd := exec.Command(binary, args...)
-	if _, err = cmd.CombinedOutput(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = environmentWithHome(homeForCommand)
+	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("acme.sh command timed out; check its log for details")
+		}
 		return fmt.Errorf("acme.sh command failed; check its log for details")
 	}
 	return nil
@@ -404,19 +653,22 @@ func renewIfDue(cert *acmeCertificate) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("automatic certificate renewal is supported on Linux only")
 	}
-	home, err := currentHomeDir()
+	binary, err := acmeBinary(acmeHomeFromPath(cert.confPath))
 	if err != nil {
 		return err
 	}
-	binary := filepath.Join(home, ".acme.sh", "acme.sh")
-	if _, err := os.Stat(binary); err != nil {
-		binary, err = exec.LookPath("acme.sh")
-		if err != nil {
-			return fmt.Errorf("acme.sh is not installed")
-		}
+	homeForCommand, err := acmeHomeOwner(acmeHomeFromPath(cert.confPath))
+	if err != nil {
+		return err
 	}
-	cmd := exec.Command(binary, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = environmentWithHome(homeForCommand)
 	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("acme.sh renewal timed out; check its log for details")
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 {
 			return nil // acme.sh: renewal is not due yet
@@ -424,6 +676,43 @@ func renewIfDue(cert *acmeCertificate) error {
 		return fmt.Errorf("acme.sh renewal failed; check its log for details")
 	}
 	return nil
+}
+
+func acmeBinary(acmeHome string) (string, error) {
+	if acmeHome == "" {
+		home, err := currentHomeDir()
+		if err == nil {
+			acmeHome = filepath.Join(home, ".acme.sh")
+		}
+	}
+	if acmeHome != "" {
+		binary := filepath.Join(acmeHome, "acme.sh")
+		if _, err := os.Stat(binary); err == nil {
+			return binary, nil
+		}
+	}
+	if binary, err := exec.LookPath("acme.sh"); err == nil {
+		return binary, nil
+	}
+	return "", fmt.Errorf("acme.sh is not installed")
+}
+
+func acmeHomeOwner(acmeHome string) (string, error) {
+	if filepath.Base(acmeHome) == ".acme.sh" {
+		return filepath.Dir(acmeHome), nil
+	}
+	return currentHomeDir()
+}
+
+func environmentWithHome(home string) []string {
+	env := os.Environ()
+	for i, value := range env {
+		if strings.HasPrefix(value, "HOME=") {
+			env[i] = "HOME=" + home
+			return env
+		}
+	}
+	return append(env, "HOME="+home)
 }
 
 // systemd services may start with HOME unset. Prefer the process environment,

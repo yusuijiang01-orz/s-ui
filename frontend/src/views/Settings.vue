@@ -402,14 +402,28 @@
                     <h2 class="text-h6">{{ $t('setting.sslRenewalTitle') }}</h2>
                   </div>
                 </div>
-                <v-btn
-                  icon="mdi-refresh"
-                  variant="text"
-                  :loading="certificateLoading"
-                  :aria-label="$t('actions.refresh')"
-                  @click="loadCertificateStatus"
-                />
+                <div class="certificate-renewal__actions">
+                  <v-btn
+                    color="primary"
+                    prepend-icon="mdi-certificate-outline"
+                    :loading="certificateIssuing"
+                    :disabled="certificateIssuing || !settings.webDomain.trim()"
+                    @click="issueCertificate"
+                  >
+                    {{ $t(certificateIssuing ? 'setting.sslRenewalIssuing' : 'setting.sslRenewalIssueAction') }}
+                  </v-btn>
+                  <v-btn
+                    icon="mdi-refresh"
+                    variant="text"
+                    :loading="certificateLoading"
+                    :disabled="certificateIssuing"
+                    :aria-label="$t('actions.refresh')"
+                    @click="loadCertificateStatus"
+                  />
+                </div>
               </div>
+
+              <p class="certificate-renewal__intro">{{ $t('setting.sslRenewalIssueHint') }}</p>
 
               <v-alert
                 v-if="!certificateStatus.configured"
@@ -522,6 +536,12 @@ type CertificateStatus = {
   nextRenewalAt: string
   error?: string
 }
+type CertificateIssueResult = {
+  status: CertificateStatus
+  webCertFile: string
+  webKeyFile: string
+  restartRequired: boolean
+}
 const emptyCertificateStatus = (): CertificateStatus => ({
   configured: false,
   managed: false,
@@ -537,6 +557,7 @@ const emptyCertificateStatus = (): CertificateStatus => ({
 const certificateStatus = ref<CertificateStatus>(emptyCertificateStatus())
 const certificateLoading = ref(false)
 const certificateSaving = ref(false)
+const certificateIssuing = ref(false)
 const certificateLoaded = ref(false)
 const certificateStateText = computed(() => {
   if (!certificateStatus.value.configured) return 'setting.sslRenewalUnavailable'
@@ -622,6 +643,29 @@ const setCertificateRenewal = async (enabled: boolean | null) => {
     await loadCertificateStatus()
   }
   certificateSaving.value = false
+}
+
+const issueCertificate = async () => {
+  const domain = settings.value.webDomain.trim()
+  if (!domain || certificateIssuing.value) return
+  if (!window.confirm(i18n.global.t('setting.sslRenewalIssueConfirm', { domain }))) return
+
+  certificateIssuing.value = true
+  const msg = await HttpUtils.post<CertificateIssueResult>('api/certificateIssue', {})
+  if (msg.success) {
+    certificateStatus.value = { ...emptyCertificateStatus(), ...msg.obj.status }
+    settings.value.webCertFile = msg.obj.webCertFile
+    settings.value.webKeyFile = msg.obj.webKeyFile
+    oldSettings.value.webCertFile = msg.obj.webCertFile
+    oldSettings.value.webKeyFile = msg.obj.webKeyFile
+    certificateLoaded.value = true
+    push.success({
+      title: i18n.global.t('success'),
+      duration: 7000,
+      message: i18n.global.t(msg.obj.restartRequired ? 'setting.sslRenewalIssueRestart' : 'setting.sslRenewalIssueSuccess')
+    })
+  }
+  certificateIssuing.value = false
 }
 
 const formatCertificateDate = (value: string) => {
@@ -788,6 +832,20 @@ const stateChange = computed(() => {
   gap: 16px;
 }
 
+.certificate-renewal__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.certificate-renewal__intro {
+  margin: 12px 0 4px 64px;
+  color: rgba(var(--v-theme-on-surface), 0.65);
+  font-size: 0.925rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
 .certificate-renewal__title-group {
   justify-content: flex-start;
   gap: 16px;
@@ -867,6 +925,14 @@ const stateChange = computed(() => {
 @media (max-width: 600px) {
   .certificate-renewal__content {
     padding: 16px;
+  }
+
+  .certificate-renewal__intro {
+    margin-left: 0;
+  }
+
+  .certificate-renewal__actions {
+    gap: 2px;
   }
 
   .certificate-renewal__auto-layout {
