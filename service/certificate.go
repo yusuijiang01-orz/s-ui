@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -179,11 +180,14 @@ func readX509Certificate(path string) (*x509.Certificate, error) {
 }
 
 func findACMECertificate(certFile, keyFile, panelDomain string, leaf *x509.Certificate) (*acmeCertificate, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+	acmeHome := acmeHomeFromPath(certFile, keyFile)
+	if acmeHome == "" {
+		home, err := currentHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		acmeHome = filepath.Join(home, ".acme.sh")
 	}
-	acmeHome := filepath.Join(home, ".acme.sh")
 	entries, err := os.ReadDir(acmeHome)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -374,7 +378,7 @@ func runACME(args ...string) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("automatic certificate renewal is supported on Linux only")
 	}
-	home, err := os.UserHomeDir()
+	home, err := currentHomeDir()
 	if err != nil {
 		return err
 	}
@@ -400,7 +404,7 @@ func renewIfDue(cert *acmeCertificate) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("automatic certificate renewal is supported on Linux only")
 	}
-	home, err := os.UserHomeDir()
+	home, err := currentHomeDir()
 	if err != nil {
 		return err
 	}
@@ -420,6 +424,44 @@ func renewIfDue(cert *acmeCertificate) error {
 		return fmt.Errorf("acme.sh renewal failed; check its log for details")
 	}
 	return nil
+}
+
+// systemd services may start with HOME unset. Prefer the process environment,
+// then resolve the service account's home from the OS user database.
+func currentHomeDir() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return home, nil
+	}
+	current, err := user.Current()
+	if err == nil && strings.TrimSpace(current.HomeDir) != "" {
+		return current.HomeDir, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("unable to determine service user's home directory: %w", err)
+	}
+	return "", fmt.Errorf("unable to determine service user's home directory")
+}
+
+// If S-UI's configured certificate already lives below an acme.sh directory,
+// use that exact ACME home instead of assuming the service account owns it.
+func acmeHomeFromPath(paths ...string) string {
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		current := filepath.Clean(path)
+		for {
+			if filepath.Base(current) == ".acme.sh" {
+				return current
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				break
+			}
+			current = parent
+		}
+	}
+	return ""
 }
 
 func pathEqual(a, b string) bool {
