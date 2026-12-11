@@ -4,6 +4,8 @@ set -Eeuo pipefail
 SUI_DIR="/usr/local/s-ui"
 SERVICE="s-ui.service"
 SYSTEMD_UNIT="/etc/systemd/system/$SERVICE"
+SYSTEMD_DROPIN_DIR="/etc/systemd/system/$SERVICE.d"
+CERT_WRITE_DROPIN="$SYSTEMD_DROPIN_DIR/90-s-ui-certificate-paths.conf"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 NEW_BINARY="$SCRIPT_DIR/sui-linux-amd64"
 [[ -x "$NEW_BINARY" ]] || NEW_BINARY="$SCRIPT_DIR/sui"
@@ -13,6 +15,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$BACKUP_DIR/s-ui-before-traffic-guard-$STAMP.tar.gz"
 WAS_ACTIVE=0
 CHANGED=0
+DROPIN_CREATED=0
 MODE=""
 
 fail() {
@@ -27,6 +30,11 @@ fail() {
 [[ -x "$NEW_BINARY" ]] || fail "Missing executable package file: $NEW_BINARY"
 [[ -f "$PACKAGE_UNIT" ]] || fail "Missing systemd unit in the release package: $PACKAGE_UNIT"
 command -v systemctl >/dev/null || fail "systemctl was not found."
+
+if [[ -e "$CERT_WRITE_DROPIN" || -L "$CERT_WRITE_DROPIN" ]]; then
+  printf '[Service]\nReadWritePaths=-/root/.acme.sh -/root/cert\n' | cmp -s - "$CERT_WRITE_DROPIN" || \
+    fail "Found a different systemd drop-in at $CERT_WRITE_DROPIN; refusing to replace it."
+fi
 
 EXISTING_UNIT=""
 for unit_path in "/etc/systemd/system/$SERVICE" "/lib/systemd/system/$SERVICE" "/usr/lib/systemd/system/$SERVICE"; do
@@ -74,14 +82,30 @@ rollback() {
     echo "First-time installation failed; disabling the new service and removing its program files..." >&2
     systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
     rm -f -- "$SYSTEMD_UNIT" "$SUI_DIR/sui.new" "$SUI_DIR/sui" "$SUI_DIR/$SERVICE"
+    if [[ "$DROPIN_CREATED" -eq 1 ]]; then rm -f -- "$CERT_WRITE_DROPIN"; fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     rmdir "$SUI_DIR" 2>/dev/null || true
     echo "Any database files created during the failed first start were left in $SUI_DIR/db for diagnosis." >&2
+  fi
+  if [[ "$CHANGED" -eq 1 && "$MODE" == "upgrade" && "$DROPIN_CREATED" -eq 1 ]]; then
+    rm -f -- "$CERT_WRITE_DROPIN"
+    rmdir "$SYSTEMD_DROPIN_DIR" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   if [[ "$WAS_ACTIVE" -eq 1 ]]; then systemctl start "$SERVICE" || true; fi
   exit "$rc"
 }
 trap rollback ERR
+
+install_cert_write_dropin() {
+  if [[ ! -e "$CERT_WRITE_DROPIN" && ! -L "$CERT_WRITE_DROPIN" ]]; then
+    install -d -m 0755 "$SYSTEMD_DROPIN_DIR"
+    printf '[Service]\nReadWritePaths=-/root/.acme.sh -/root/cert\n' > "$CERT_WRITE_DROPIN"
+    chmod 0644 "$CERT_WRITE_DROPIN"
+    DROPIN_CREATED=1
+  fi
+  systemctl daemon-reload
+}
 
 if [[ "$MODE" == "upgrade" ]]; then
   if [[ "$WAS_ACTIVE" -eq 1 ]]; then systemctl stop "$SERVICE"; fi
@@ -89,6 +113,7 @@ if [[ "$MODE" == "upgrade" ]]; then
   chmod 600 "$BACKUP"
   echo "Backup saved to: $BACKUP"
   CHANGED=1
+  install_cert_write_dropin
   install -m 0755 "$NEW_BINARY" "$SUI_DIR/sui.new"
   mv -f "$SUI_DIR/sui.new" "$SUI_DIR/sui"
   (cd "$SUI_DIR" && ./sui migrate)
@@ -113,7 +138,7 @@ else
   install -d -m 0755 "$SUI_DIR"
   install -m 0755 "$NEW_BINARY" "$SUI_DIR/sui"
   install -m 0644 "$PACKAGE_UNIT" "$SYSTEMD_UNIT"
-  systemctl daemon-reload
+  install_cert_write_dropin
   systemctl enable "$SERVICE"
   systemctl start "$SERVICE"
   healthy=0

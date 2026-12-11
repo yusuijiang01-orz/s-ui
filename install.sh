@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 # One-command bootstrap for the published, checksummed Linux amd64 release.
 REPOSITORY="yusuijiang01-orz/s-ui"
-RELEASE_TAG="v1.6.10-traffic-guard.10"
+RELEASE_TAG="v1.6.10-traffic-guard.11"
 ASSET="s-ui-linux-amd64.tar.gz"
 BASE_URL="https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG"
 

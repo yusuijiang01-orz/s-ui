@@ -7,7 +7,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -17,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/alireza0/s-ui/config"
 )
 
 const certificateRenewBeforeDays = 7
@@ -153,13 +157,8 @@ func IssuePanelCertificate() (CertificateIssueResult, error) {
 		return result, fmt.Errorf("configure both the panel certificate and private-key paths, or clear both")
 	}
 	pathsNeedSaving := certFile == "" && keyFile == ""
-	var home string
 	if pathsNeedSaving {
-		home, err = currentHomeDir()
-		if err != nil {
-			return result, err
-		}
-		certDir := filepath.Join(home, "cert", domain)
+		certDir := filepath.Join(serviceDataDir(), "cert", domain)
 		if err = os.MkdirAll(certDir, 0700); err != nil {
 			return result, fmt.Errorf("create certificate directory: %w", err)
 		}
@@ -178,19 +177,14 @@ func IssuePanelCertificate() (CertificateIssueResult, error) {
 
 	acmeHome := acmeHomeFromPath(certFile, keyFile)
 	if acmeHome == "" {
-		if home == "" {
-			home, err = currentHomeDir()
-			if err != nil {
-				return result, err
-			}
-		}
-		acmeHome = filepath.Join(home, ".acme.sh")
+		acmeHome = defaultACMEHome()
 	}
 	if _, err = os.Stat(filepath.Join(acmeHome, "acme.sh")); err != nil {
 		if _, lookErr := exec.LookPath("acme.sh"); lookErr != nil {
-			return result, fmt.Errorf("acme.sh is not installed; install it before requesting a certificate")
+			if err = installACME(acmeHome); err != nil {
+				return result, err
+			}
 		}
-		acmeHome = ""
 	}
 
 	existing, findErr := findACMECertificateByDomain(domain, acmeHome)
@@ -291,11 +285,7 @@ func IssuePanelCertificate() (CertificateIssueResult, error) {
 
 func findACMECertificateByDomain(domain, acmeHome string) (*acmeCertificate, error) {
 	if acmeHome == "" {
-		home, err := currentHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		acmeHome = filepath.Join(home, ".acme.sh")
+		acmeHome = defaultACMEHome()
 	}
 	for _, dirName := range []string{domain + "_ecc", domain} {
 		base := filepath.Join(acmeHome, dirName, domain+".conf")
@@ -412,11 +402,7 @@ func readX509Certificate(path string) (*x509.Certificate, error) {
 func findACMECertificate(certFile, keyFile, panelDomain string, leaf *x509.Certificate) (*acmeCertificate, error) {
 	acmeHome := acmeHomeFromPath(certFile, keyFile)
 	if acmeHome == "" {
-		home, err := currentHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		acmeHome = filepath.Join(home, ".acme.sh")
+		acmeHome = defaultACMEHome()
 	}
 	entries, err := os.ReadDir(acmeHome)
 	if err != nil {
@@ -612,14 +598,7 @@ func runACMEInHome(acmeHome string, args ...string) error {
 		return fmt.Errorf("automatic certificate renewal is supported on Linux only")
 	}
 	if acmeHome == "" {
-		home, err := currentHomeDir()
-		if err != nil {
-			if _, lookErr := exec.LookPath("acme.sh"); lookErr != nil {
-				return err
-			}
-		} else {
-			acmeHome = filepath.Join(home, ".acme.sh")
-		}
+		acmeHome = defaultACMEHome()
 	}
 	homeForCommand, err := acmeHomeOwner(acmeHome)
 	if err != nil {
@@ -680,10 +659,7 @@ func renewIfDue(cert *acmeCertificate) error {
 
 func acmeBinary(acmeHome string) (string, error) {
 	if acmeHome == "" {
-		home, err := currentHomeDir()
-		if err == nil {
-			acmeHome = filepath.Join(home, ".acme.sh")
-		}
+		acmeHome = defaultACMEHome()
 	}
 	if acmeHome != "" {
 		binary := filepath.Join(acmeHome, "acme.sh")
@@ -695,6 +671,74 @@ func acmeBinary(acmeHome string) (string, error) {
 		return binary, nil
 	}
 	return "", fmt.Errorf("acme.sh is not installed")
+}
+
+func serviceDataDir() string {
+	dir, err := filepath.Abs(filepath.Dir(config.GetDBFolderPath()))
+	if err != nil {
+		return filepath.Dir(config.GetDBFolderPath())
+	}
+	return dir
+}
+
+func defaultACMEHome() string {
+	serviceHome := filepath.Join(serviceDataDir(), ".acme.sh")
+	if _, err := os.Stat(filepath.Join(serviceHome, "acme.sh")); err == nil {
+		return serviceHome
+	}
+	if userHome, err := currentHomeDir(); err == nil {
+		userACMEHome := filepath.Join(userHome, ".acme.sh")
+		if _, statErr := os.Stat(filepath.Join(userACMEHome, "acme.sh")); statErr == nil {
+			return userACMEHome
+		}
+	}
+	return serviceHome
+}
+
+func installACME(acmeHome string) error {
+	if err := os.MkdirAll(acmeHome, 0700); err != nil {
+		return fmt.Errorf("create acme.sh directory: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://get.acme.sh", nil)
+	if err != nil {
+		return fmt.Errorf("prepare acme.sh installer: %w", err)
+	}
+	resp, err := (&http.Client{Timeout: 4 * time.Minute}).Do(req)
+	if err != nil {
+		return fmt.Errorf("download acme.sh installer: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("download acme.sh installer: HTTP %s", resp.Status)
+	}
+	installer, err := os.CreateTemp("", "s-ui-acme-installer-*.sh")
+	if err != nil {
+		return fmt.Errorf("create temporary acme.sh installer: %w", err)
+	}
+	installerPath := installer.Name()
+	defer os.Remove(installerPath)
+	if _, err = io.Copy(installer, io.LimitReader(resp.Body, 8<<20)); err != nil {
+		installer.Close()
+		return fmt.Errorf("save acme.sh installer: %w", err)
+	}
+	if err = installer.Close(); err != nil {
+		return fmt.Errorf("save acme.sh installer: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "sh", installerPath, "--nocron", "--noprofile", "--home", acmeHome, "--config-home", acmeHome)
+	cmd.Env = environmentWithHome(filepath.Dir(acmeHome))
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("acme.sh installation timed out")
+		}
+		return fmt.Errorf("acme.sh installation failed: %s", strings.TrimSpace(string(output)))
+	}
+	if _, err = os.Stat(filepath.Join(acmeHome, "acme.sh")); err != nil {
+		return fmt.Errorf("acme.sh installer completed but the executable was not found")
+	}
+	return nil
 }
 
 func acmeHomeOwner(acmeHome string) (string, error) {

@@ -68,7 +68,7 @@ Full documentation lives in the [Wiki](https://github.com/alireza0/s-ui/wiki):
 
 ### Linux amd64 (native systemd)
 
-Run as root on a systemd-based Linux amd64 host to install or upgrade the traffic-guard build. A first install creates `/usr/local/s-ui`, installs and enables `s-ui.service`, and prints the panel URL plus a generated admin password. An upgrade backs up `/usr/local/s-ui`, migrates the database, and restores the backup if migration or service startup fails:
+Run as root on a systemd-based Linux amd64 host to install or upgrade the traffic-guard build. A first install creates `/usr/local/s-ui`, installs and enables `s-ui.service`, and prints the panel URL plus a generated admin password. Certificate files and acme.sh installed through the SSL page use writable locations beneath `/usr/local/s-ui`. An upgrade backs up `/usr/local/s-ui`, migrates the database, and restores the backup if migration or service startup fails:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash

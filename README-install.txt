@@ -1,7 +1,7 @@
 S-UI 流量保护版（Linux amd64）
 ================================
 
-基于官方 S-UI v1.6.10 源码构建，版本标记为 1.6.10-traffic-guard.10。默认统计所选网卡的 RX + TX，按十进制 GB 显示。
+基于官方 S-UI v1.6.10 源码构建，版本标记为 1.6.10-traffic-guard.11。默认统计所选网卡的 RX + TX，按十进制 GB 显示。
 默认周期总量 500 GB、400 GB 后代理上下行各限 10 Mbps、490 GB 后停止代理会话。
 流量保护默认关闭；启用后从启用时开始累计，第一次启用不会自动补回此前已用流量。
 设置页提供独立的 SSL 证书管理标签，可查看证书有效期、申请或立即续签证书，并管理 acme.sh 自动续签。
@@ -12,7 +12,7 @@ Debian / Ubuntu / CentOS 原生安装
 
    curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash
 
-全新安装会创建 `/usr/local/s-ui`、安装并启用 `s-ui.service`，启动后生成随机管理员密码并显示面板地址。请保存密码。流量保护默认关闭。
+全新安装会创建 `/usr/local/s-ui`、安装并启用 `s-ui.service`，启动后生成随机管理员密码并显示面板地址。请保存密码。流量保护默认关闭。证书和首次使用时安装的 acme.sh 文件会存放在 `/usr/local/s-ui` 下的可写目录。
 
 升级已有标准原生安装时，会先备份 `/usr/local/s-ui` 到 `/root/s-ui-backups`，保留数据库、设置和证书；迁移或启动失败会恢复程序目录。
 
