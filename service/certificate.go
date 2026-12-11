@@ -701,7 +701,10 @@ func installACME(acmeHome string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://get.acme.sh", nil)
+	// Download the official installer entrypoint directly. get.acme.sh is a
+	// wrapper that can print "Install error" but still exit successfully, which
+	// hides failures downloading or installing the actual acme.sh executable.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://raw.githubusercontent.com/acmesh-official/acme.sh/master/acme.sh", nil)
 	if err != nil {
 		return fmt.Errorf("prepare acme.sh installer: %w", err)
 	}
@@ -726,19 +729,27 @@ func installACME(acmeHome string) error {
 	if err = installer.Close(); err != nil {
 		return fmt.Errorf("save acme.sh installer: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "sh", installerPath, "--nocron", "--noprofile", "--home", acmeHome, "--config-home", acmeHome)
+	cmd := exec.CommandContext(ctx, "sh", installerPath, "--install-online", "--nocron", "--noprofile", "--home", acmeHome, "--config-home", acmeHome)
 	cmd.Env = environmentWithHome(filepath.Dir(acmeHome))
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("acme.sh installation timed out")
 		}
-		return fmt.Errorf("acme.sh installation failed: %s", strings.TrimSpace(string(output)))
+		return fmt.Errorf("acme.sh installation failed: %s", summarizeInstallerOutput(output))
 	}
 	if _, err = os.Stat(filepath.Join(acmeHome, "acme.sh")); err != nil {
-		return fmt.Errorf("acme.sh installer completed but the executable was not found")
+		return fmt.Errorf("acme.sh installer completed but the executable was not found at %s: %s", filepath.Join(acmeHome, "acme.sh"), summarizeInstallerOutput(output))
 	}
 	return nil
+}
+
+func summarizeInstallerOutput(output []byte) string {
+	const maxOutput = 4096
+	if len(output) > maxOutput {
+		output = append([]byte("... "), output[len(output)-maxOutput:]...)
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func acmeHomeOwner(acmeHome string) (string, error) {
