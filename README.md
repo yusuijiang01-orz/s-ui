@@ -66,9 +66,9 @@ Full documentation lives in the [Wiki](https://github.com/alireza0/s-ui/wiki):
 
 ## Install & Upgrade
 
-### Debian / Ubuntu amd64 (native systemd)
+### Linux amd64 (native systemd)
 
-Run as root to install or upgrade the traffic-guard build. The script downloads the release from this repository, verifies its SHA-256 checksum, backs up `/usr/local/s-ui`, migrates the database, and restores the backup if migration or service startup fails:
+Run as root on a systemd-based Linux amd64 host to install or upgrade the traffic-guard build. A first install creates `/usr/local/s-ui`, installs and enables `s-ui.service`, and prints the panel URL plus a generated admin password. An upgrade backs up `/usr/local/s-ui`, migrates the database, and restores the backup if migration or service startup fails:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash

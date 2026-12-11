@@ -1,16 +1,20 @@
 S-UI 流量保护版（Linux amd64）
 ================================
 
-基于官方 S-UI v1.6.10 源码构建，版本标记为 1.6.10-traffic-guard.9。默认统计所选网卡的 RX + TX，按十进制 GB 显示。
+基于官方 S-UI v1.6.10 源码构建，版本标记为 1.6.10-traffic-guard.10。默认统计所选网卡的 RX + TX，按十进制 GB 显示。
 默认周期总量 500 GB、400 GB 后代理上下行各限 10 Mbps、490 GB 后停止代理会话。
 流量保护默认关闭；启用后从启用时开始累计，第一次启用不会自动补回此前已用流量。
 设置页提供独立的 SSL 证书管理标签，可查看证书有效期、申请或立即续签证书，并管理 acme.sh 自动续签。
 
-Debian 12 原生安装
+Debian / Ubuntu / CentOS 原生安装
 ------------------
-发布到 GitHub 后，可以在 VPS 以 root 执行一行命令安装（自动下载并校验版本包）：
+在支持 systemd 的 x86_64 Linux VPS 上，以 root 执行一行命令即可全新安装或升级（自动下载并校验版本包）：
 
    curl -fsSL https://raw.githubusercontent.com/yusuijiang01-orz/s-ui/main/install.sh | bash
+
+全新安装会创建 `/usr/local/s-ui`、安装并启用 `s-ui.service`，启动后生成随机管理员密码并显示面板地址。请保存密码。流量保护默认关闭。
+
+升级已有标准原生安装时，会先备份 `/usr/local/s-ui` 到 `/root/s-ui-backups`，保留数据库、设置和证书；迁移或启动失败会恢复程序目录。
 
 如果 VPS 没有 curl，可先安装 curl，或使用 wget 下载这份 install.sh 后执行。
 
@@ -22,9 +26,7 @@ Debian 12 原生安装
    cd 解压目录
    bash install-traffic-guard.sh
 
-脚本仅接受 x86_64 Linux 和标准 /usr/local/s-ui + s-ui.service 原生安装。
-它会先把整个 /usr/local/s-ui 归档到 /root/s-ui-backups，再停服务、替换程序、
-运行官方数据库迁移命令并按原状态恢复服务。迁移或启动步骤报错时会从归档恢复目录。
+手动安装包同样支持全新安装或升级。全新安装仅在 `/usr/local/s-ui` 不存在或为空，且系统中不存在 `s-ui.service` 时执行；检测到不完整或未知安装布局会停止，避免覆盖已有数据。
 
 安装后
 ------
